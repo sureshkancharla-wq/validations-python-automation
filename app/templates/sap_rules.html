@@ -1,0 +1,2986 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SAP Rules Validator</title>
+  <style>
+    /* ── Design tokens ──────────────────────────────────────────────────── */
+    :root {
+      --sap-blue:        #0854A0;
+      --sap-blue-dark:   #063b75;
+      --sap-blue-light:  #1678c8;
+      --sap-blue-pale:   #e8f1fb;
+      --success:         #107E3E;
+      --success-pale:    #e6f4ec;
+      --warning:         #DF6E0C;
+      --warning-pale:    #fdf1e5;
+      --danger:          #B00020;
+      --danger-pale:     #fbe8eb;
+      --critical:        #B00020;
+      --critical-bg:     #fbe8eb;
+      --high:            #DF6E0C;
+      --high-bg:         #fdf1e5;
+      --medium:          #0854A0;
+      --medium-bg:       #e8f1fb;
+      --low:             #107E3E;
+      --low-bg:          #e6f4ec;
+      --bg:              #F5F6F7;
+      --surface:         #ffffff;
+      --sidebar-bg:      #1D2D3E;
+      --sidebar-text:    #c8d4e0;
+      --sidebar-active:  #0854A0;
+      --border:          #D1D5DB;
+      --border-light:    #E9ECEF;
+      --text:            #1D2D3E;
+      --text-muted:      #556B82;
+      --radius:          8px;
+      --radius-lg:       12px;
+      --shadow:          0 1px 4px rgba(0,0,0,.08), 0 2px 12px rgba(0,0,0,.06);
+      --shadow-lg:       0 4px 24px rgba(0,0,0,.12);
+      --font:            'Segoe UI', system-ui, -apple-system, sans-serif;
+      --sidebar-w:       260px;
+      --panel-w:         400px;
+      --header-h:        56px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body { height: 100%; overflow: hidden; }
+    body {
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    /* ── Scrollbar ──────────────────────────────────────────────────────── */
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #b0bec5; border-radius: 10px; }
+    ::-webkit-scrollbar-thumb:hover { background: #78909c; }
+
+    /* ── Layout shell ───────────────────────────────────────────────────── */
+    #app {
+      display: grid;
+      grid-template-rows: var(--header-h) 1fr;
+      grid-template-columns: var(--sidebar-w) 1fr var(--panel-w);
+      height: 100vh;
+      transition: grid-template-columns .25s ease;
+    }
+    #app.panel-hidden {
+      grid-template-columns: var(--sidebar-w) 1fr 0px;
+    }
+    #app.panel-fullscreen {
+      grid-template-columns: 0px 0px 1fr;
+    }
+    #app.panel-fullscreen #sidebar,
+    #app.panel-fullscreen #chat-area { display: none; }
+    #app.panel-fullscreen #rules-panel { border-left: none; }
+    #app.panel-fullscreen .panel-header { padding: 1rem 1.5rem; }
+    #app.panel-fullscreen .rules-tbl { font-size: .85rem; }
+    #app.panel-fullscreen .rules-tbl thead th { padding: .55rem .75rem; font-size: .72rem; }
+    #app.panel-fullscreen .rule-tr td { padding: .45rem .75rem; }
+    #app.panel-fullscreen .rtbl-name { max-width: none; }
+    #app.panel-fullscreen .detail-grid { grid-template-columns: repeat(4, 1fr); }
+
+    /* ── Top Navigation ─────────────────────────────────────────────────── */
+    #navbar {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      background: var(--sap-blue);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      padding: 0 1rem;
+      box-shadow: 0 2px 8px rgba(0,0,0,.2);
+      z-index: 100;
+    }
+    .nav-brand {
+      display: flex;
+      align-items: center;
+      gap: .5rem;
+      font-size: 1rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .nav-brand svg { flex-shrink: 0; }
+    .nav-divider { width: 1px; height: 24px; background: rgba(255,255,255,.2); }
+    .nav-page-tabs { display: flex; align-self: stretch; }
+    .nav-page-tab {
+      display: flex;
+      align-items: center;
+      gap: .32rem;
+      padding: 0 .85rem;
+      font-size: .82rem;
+      font-weight: 500;
+      color: rgba(255,255,255,.55);
+      text-decoration: none;
+      border-bottom: 2.5px solid transparent;
+      transition: color .15s, border-color .15s;
+      white-space: nowrap;
+    }
+    .nav-page-tab.active { color: #fff; border-bottom-color: #fff; }
+    .nav-page-tab:hover:not(.active) { color: rgba(255,255,255,.85); }
+    #context-pill {
+      display: flex;
+      align-items: center;
+      gap: .4rem;
+      background: rgba(255,255,255,.15);
+      border: 1px solid rgba(255,255,255,.25);
+      border-radius: 20px;
+      padding: .25rem .75rem;
+      font-size: .8rem;
+      font-weight: 500;
+      transition: all .2s;
+    }
+    #context-pill.empty { opacity: .5; font-style: italic; }
+    #context-domain-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: #7fd4a8;
+      flex-shrink: 0;
+    }
+    #context-pill.empty #context-domain-dot { background: rgba(255,255,255,.4); }
+    .nav-spacer { flex: 1; }
+    .nav-actions { display: flex; align-items: center; gap: .5rem; }
+    .nav-btn {
+      display: flex; align-items: center; gap: .3rem;
+      background: rgba(255,255,255,.12);
+      border: 1px solid rgba(255,255,255,.2);
+      color: #fff;
+      border-radius: var(--radius);
+      padding: .3rem .75rem;
+      font-size: .8rem; font-weight: 500;
+      cursor: pointer; transition: background .15s;
+    }
+    .nav-btn:hover { background: rgba(255,255,255,.22); }
+    #toggle-panel-btn { padding: .3rem .55rem; }
+
+    /* ── Sidebar ────────────────────────────────────────────────────────── */
+    #sidebar {
+      grid-column: 1; grid-row: 2;
+      background: var(--sidebar-bg);
+      color: var(--sidebar-text);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      border-right: 1px solid rgba(255,255,255,.05);
+    }
+    .sidebar-section-title {
+      font-size: .68rem;
+      font-weight: 700;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      color: rgba(200,212,224,.45);
+      padding: 1rem 1rem .4rem;
+    }
+    .domain-item {
+      display: flex;
+      align-items: center;
+      gap: .6rem;
+      padding: .55rem 1rem;
+      cursor: pointer;
+      border-radius: 0;
+      transition: background .15s;
+      position: relative;
+    }
+    .domain-item:hover { background: rgba(255,255,255,.06); }
+    .domain-item.active {
+      background: rgba(8,84,160,.4);
+      border-right: 3px solid var(--sap-blue-light);
+    }
+    .domain-item.active .domain-label { color: #fff; }
+    .domain-icon {
+      width: 28px; height: 28px;
+      border-radius: 6px;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+      font-size: .85rem;
+    }
+    .domain-label {
+      flex: 1;
+      font-size: .82rem;
+      font-weight: 500;
+      line-height: 1.3;
+    }
+    .domain-badge {
+      background: rgba(255,255,255,.12);
+      color: rgba(200,212,224,.7);
+      border-radius: 10px;
+      padding: .1rem .45rem;
+      font-size: .68rem;
+      font-weight: 600;
+      min-width: 20px;
+      text-align: center;
+    }
+    .domain-item.active .domain-badge {
+      background: var(--sap-blue);
+      color: #fff;
+    }
+    .sidebar-footer {
+      margin-top: auto;
+      padding: .75rem 1rem;
+      border-top: 1px solid rgba(255,255,255,.07);
+      font-size: .75rem;
+      color: rgba(200,212,224,.4);
+    }
+    .stat-row { display: flex; justify-content: space-between; margin-bottom: .2rem; }
+    .stat-row span:last-child { color: rgba(200,212,224,.7); font-weight: 600; }
+
+    /* ── Chat area ──────────────────────────────────────────────────────── */
+    #chat-area {
+      grid-column: 2; grid-row: 2;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    /* Welcome screen */
+    #welcome-screen {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem;
+      text-align: center;
+    }
+    .welcome-logo {
+      width: 64px; height: 64px;
+      background: var(--sap-blue);
+      border-radius: 16px;
+      display: flex; align-items: center; justify-content: center;
+      margin-bottom: 1.25rem;
+      box-shadow: 0 4px 16px rgba(8,84,160,.3);
+    }
+    #welcome-screen h2 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: .5rem;
+    }
+    #welcome-screen p {
+      color: var(--text-muted);
+      max-width: 400px;
+      margin-bottom: 2rem;
+      line-height: 1.6;
+    }
+    .domain-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+      gap: .75rem;
+      width: 100%;
+      max-width: 680px;
+    }
+    .domain-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 1rem;
+      cursor: pointer;
+      transition: all .2s;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      gap: .6rem;
+    }
+    .domain-card:hover {
+      border-color: var(--sap-blue);
+      box-shadow: 0 0 0 3px var(--sap-blue-pale);
+      transform: translateY(-1px);
+    }
+    .domain-card-icon {
+      width: 36px; height: 36px;
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: .9rem;
+      flex-shrink: 0;
+    }
+    .domain-card-label {
+      font-size: .8rem;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.3;
+    }
+
+    /* Messages feed */
+    #messages-feed {
+      flex: 1;
+      overflow-y: auto;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+    #messages-feed.hidden { display: none; }
+
+    .message { display: flex; gap: .75rem; max-width: 100%; }
+
+    /* User message */
+    .message.user { flex-direction: row-reverse; }
+    .message.user .msg-bubble {
+      background: var(--sap-blue);
+      color: #fff;
+      border-radius: var(--radius-lg) var(--radius-lg) 4px var(--radius-lg);
+      max-width: 70%;
+    }
+    .message.user .msg-avatar {
+      background: var(--sap-blue-dark);
+      color: #fff;
+    }
+
+    /* AI message */
+    .message.ai .msg-bubble {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg) var(--radius-lg) var(--radius-lg) 4px;
+      max-width: 85%;
+    }
+    .message.ai .msg-avatar {
+      background: linear-gradient(135deg, #0854A0, #1678c8);
+      color: #fff;
+    }
+
+    /* System / info message */
+    .message.system .msg-bubble {
+      background: var(--sap-blue-pale);
+      border: 1px solid #c5d9f0;
+      color: var(--sap-blue);
+      border-radius: var(--radius);
+      width: 100%;
+      font-size: .82rem;
+    }
+
+    .msg-avatar {
+      width: 34px; height: 34px;
+      border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: .75rem;
+      font-weight: 700;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .msg-bubble { padding: .75rem 1rem; }
+    .msg-text { font-size: .88rem; line-height: 1.55; }
+    .msg-time {
+      font-size: .7rem;
+      opacity: .55;
+      margin-top: .35rem;
+      display: block;
+    }
+    .message.user .msg-time { text-align: right; }
+
+    /* Chat inline rules table */
+    .chat-rules-tbl-wrap {
+      margin-top: .75rem;
+      max-height: 420px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+    .chat-rules-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: .78rem;
+    }
+    .chat-rules-tbl thead th {
+      position: sticky; top: 0; z-index: 1;
+      background: #f1f5f9;
+      color: var(--text-muted);
+      font-size: .65rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      padding: .4rem .5rem;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    .chat-rule-row {
+      cursor: default;
+      transition: background .12s;
+    }
+    .chat-rule-row:hover { background: #f8fafc; }
+    .chat-rule-row td {
+      padding: .35rem .5rem;
+      border-bottom: 1px solid var(--border-light);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 160px;
+    }
+    .chat-rule-row.saved { background: var(--success-pale); }
+    .crt-num { width: 28px; color: var(--text-muted); font-size: .7rem; text-align: center; }
+    .crt-name { font-weight: 600; color: var(--text); max-width: 200px; }
+    .crt-field, .crt-tbl { font-family: 'Cascadia Code','Consolas',monospace; font-size: .72rem; color: var(--sap-blue); }
+    .save-rule-btn.mini {
+      padding: .15rem .45rem;
+      font-size: .65rem;
+      gap: .15rem;
+      border-radius: 4px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: .15rem .5rem;
+      border-radius: 4px;
+      font-size: .68rem;
+      font-weight: 700;
+      letter-spacing: .03em;
+      text-transform: uppercase;
+    }
+    .badge-critical { background: var(--critical-bg); color: var(--critical); }
+    .badge-high     { background: var(--high-bg);     color: var(--high);     }
+    .badge-medium   { background: var(--medium-bg);   color: var(--medium);   }
+    .badge-low      { background: var(--low-bg);       color: var(--low);      }
+    .badge-field    { background: #f0f2f5; color: #4b5563; }
+    .badge-table    { background: #f0f2f5; color: #4b5563; }
+    .badge-type     { background: #fef3c7; color: #92400e; }
+    .badge-source-llm  { background: #ede9fe; color: #5b21b6; }
+    .badge-source-file { background: #e0f2fe; color: #0369a1; }
+    .badge-source-manual { background: #f1f5f9; color: #475569; }
+    .save-rule-btn {
+      display: flex; align-items: center; gap: .3rem;
+      background: var(--sap-blue);
+      color: #fff;
+      border: none;
+      border-radius: var(--radius);
+      padding: .3rem .7rem;
+      font-size: .75rem; font-weight: 600;
+      cursor: pointer; transition: background .15s;
+    }
+    .save-rule-btn:hover { background: var(--sap-blue-dark); }
+    .save-rule-btn.saved { background: var(--success); cursor: default; }
+    .save-rule-btn:disabled { opacity: .5; cursor: default; }
+    .save-all-btn {
+      display: flex; align-items: center; gap: .35rem;
+      background: var(--surface);
+      color: var(--sap-blue);
+      border: 1px solid var(--sap-blue);
+      border-radius: var(--radius);
+      padding: .35rem .85rem;
+      font-size: .8rem; font-weight: 600;
+      cursor: pointer; margin-top: .75rem;
+      transition: all .15s;
+    }
+    .save-all-btn:hover { background: var(--sap-blue-pale); }
+
+    /* Typing indicator */
+    #typing-indicator {
+      display: flex;
+      align-items: center;
+      gap: .75rem;
+      padding: .75rem 1.25rem;
+      color: var(--text-muted);
+      font-size: .82rem;
+    }
+    #typing-indicator.hidden { display: none; }
+    .typing-dots { display: flex; gap: 4px; }
+    .typing-dots span {
+      width: 7px; height: 7px;
+      background: var(--sap-blue);
+      border-radius: 50%;
+      animation: bounce 1.2s infinite;
+    }
+    .typing-dots span:nth-child(2) { animation-delay: .2s; }
+    .typing-dots span:nth-child(3) { animation-delay: .4s; }
+    @keyframes bounce {
+      0%, 60%, 100% { transform: translateY(0); opacity: .5; }
+      30% { transform: translateY(-6px); opacity: 1; }
+    }
+
+    /* Chat input toolbar */
+    #chat-toolbar {
+      display: flex;
+      align-items: center;
+      gap: .5rem;
+      padding: .5rem 1rem;
+      border-top: 1px solid var(--border-light);
+      background: var(--surface);
+    }
+    #chat-toolbar.hidden { display: none; }
+    .toolbar-btn {
+      display: flex; align-items: center; gap: .3rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: .3rem .65rem;
+      font-size: .78rem; color: var(--text-muted);
+      cursor: pointer; transition: all .15s; white-space: nowrap;
+    }
+    .toolbar-btn:hover { border-color: var(--sap-blue); color: var(--sap-blue); background: var(--sap-blue-pale); }
+    #subtopic-select {
+      flex: 1;
+      max-width: 220px;
+      padding: .3rem .6rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: .78rem;
+      color: var(--text);
+      background: var(--bg);
+      cursor: pointer;
+      outline: none;
+    }
+    #subtopic-select:focus { border-color: var(--sap-blue); }
+    .count-chip {
+      font-size: .72rem; font-weight: 600;
+      color: var(--text-muted);
+      margin-left: auto;
+    }
+
+    /* Prompt input */
+    #prompt-bar {
+      display: flex;
+      align-items: flex-end;
+      gap: .5rem;
+      padding: .75rem 1rem;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+    }
+    #prompt-bar.hidden { display: none; }
+    #prompt-input {
+      flex: 1;
+      min-height: 44px;
+      max-height: 160px;
+      padding: .6rem .85rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      font-family: var(--font);
+      font-size: .88rem;
+      resize: none;
+      outline: none;
+      transition: border-color .15s;
+      line-height: 1.5;
+    }
+    #prompt-input:focus { border-color: var(--sap-blue); box-shadow: 0 0 0 3px var(--sap-blue-pale); }
+    #prompt-input:disabled { background: var(--bg); }
+    #send-btn {
+      width: 44px; height: 44px;
+      background: var(--sap-blue);
+      border: none; border-radius: var(--radius-lg);
+      color: #fff; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      transition: background .15s;
+      flex-shrink: 0;
+    }
+    #send-btn:hover { background: var(--sap-blue-dark); }
+    #send-btn:disabled { opacity: .45; cursor: default; }
+
+    /* ── Rules Panel ────────────────────────────────────────────────────── */
+    #rules-panel {
+      grid-column: 3; grid-row: 2;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: width .25s ease;
+    }
+    #app.panel-hidden #rules-panel { overflow: hidden; width: 0; }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      gap: .5rem;
+      padding: .9rem 1rem;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .panel-header h3 {
+      font-size: .95rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .rules-count-badge {
+      background: var(--sap-blue);
+      color: #fff;
+      border-radius: 12px;
+      padding: .1rem .5rem;
+      font-size: .72rem;
+      font-weight: 700;
+    }
+    .panel-header-spacer { flex: 1; }
+    .add-rule-btn {
+      display: flex; align-items: center; gap: .3rem;
+      background: var(--sap-blue);
+      color: #fff;
+      border: none;
+      border-radius: var(--radius);
+      padding: .35rem .75rem;
+      font-size: .78rem; font-weight: 600;
+      cursor: pointer; transition: background .15s;
+    }
+    .add-rule-btn:hover { background: var(--sap-blue-dark); }
+
+    /* Panel filters */
+    .panel-filters {
+      padding: .6rem .75rem;
+      display: flex;
+      flex-direction: column;
+      gap: .4rem;
+      border-bottom: 1px solid var(--border-light);
+      flex-shrink: 0;
+    }
+    .filter-row { display: flex; gap: .4rem; }
+    .filter-input, .filter-select {
+      flex: 1;
+      padding: .35rem .6rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: .78rem;
+      color: var(--text);
+      background: var(--bg);
+      outline: none;
+    }
+    .filter-input:focus, .filter-select:focus { border-color: var(--sap-blue); }
+
+    /* Rules list */
+    #rules-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: .75rem;
+      display: flex;
+      flex-direction: column;
+      gap: .5rem;
+    }
+
+    .library-rule-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: .7rem .75rem;
+      transition: border-color .15s, box-shadow .15s;
+      cursor: default;
+    }
+    .library-rule-card:hover {
+      border-color: #b0c4dc;
+      box-shadow: var(--shadow);
+    }
+    .library-rule-card.inactive { opacity: .5; }
+
+    .lib-card-top {
+      display: flex;
+      align-items: flex-start;
+      gap: .4rem;
+      margin-bottom: .35rem;
+    }
+    .lib-card-active-dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      margin-top: 5px;
+      background: var(--success);
+      transition: background .2s;
+    }
+    .inactive .lib-card-active-dot { background: var(--border); }
+    .lib-card-name {
+      font-size: .83rem;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.35;
+      flex: 1;
+    }
+    .lib-card-badges { display: flex; gap: .25rem; flex-wrap: wrap; margin-bottom: .35rem; }
+    .lib-card-desc {
+      font-size: .77rem;
+      color: var(--text-muted);
+      line-height: 1.45;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      margin-bottom: .4rem;
+    }
+    .lib-card-actions {
+      display: flex;
+      gap: .3rem;
+      justify-content: flex-end;
+    }
+    .action-btn {
+      display: flex; align-items: center; gap: .25rem;
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: .22rem .5rem;
+      font-size: .72rem;
+      color: var(--text-muted);
+      cursor: pointer; transition: all .15s;
+    }
+    .action-btn:hover { background: var(--bg); border-color: var(--sap-blue); color: var(--sap-blue); }
+    .action-btn.del:hover { border-color: var(--danger); color: var(--danger); }
+    .action-btn.toggle-on { color: var(--success); border-color: var(--success); }
+    .action-btn.toggle-off { color: var(--text-muted); }
+
+    /* Empty state */
+    .empty-state {
+      text-align: center;
+      padding: 2rem 1rem;
+      color: var(--text-muted);
+    }
+    .empty-state svg { opacity: .3; margin-bottom: .75rem; }
+    .empty-state p { font-size: .82rem; }
+
+    /* ── Modal ──────────────────────────────────────────────────────────── */
+    .modal-backdrop {
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,.45);
+      display: flex; align-items: center; justify-content: center;
+      z-index: 1000;
+      padding: 1rem;
+    }
+    .modal-backdrop.hidden { display: none; }
+    .modal-box {
+      background: var(--surface);
+      border-radius: var(--radius-lg);
+      width: 100%;
+      max-width: 600px;
+      max-height: 90vh;
+      overflow-y: auto;
+      box-shadow: var(--shadow-lg);
+      animation: modal-in .2s ease;
+    }
+    @keyframes modal-in {
+      from { opacity: 0; transform: scale(.95) translateY(-12px); }
+      to   { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .modal-header {
+      display: flex;
+      align-items: center;
+      gap: .5rem;
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-header h3 { font-size: 1rem; font-weight: 700; flex: 1; }
+    .modal-close {
+      background: none; border: none;
+      color: var(--text-muted); font-size: 1.2rem;
+      cursor: pointer; padding: .2rem .4rem;
+      border-radius: 4px; transition: background .15s;
+    }
+    .modal-close:hover { background: var(--bg); }
+    .modal-body { padding: 1.25rem; display: flex; flex-direction: column; gap: .85rem; }
+    .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+    .form-group { display: flex; flex-direction: column; gap: .35rem; }
+    .form-group.full { grid-column: 1 / -1; }
+    .form-label { font-size: .78rem; font-weight: 600; color: var(--text); }
+    .form-control {
+      padding: .5rem .7rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-family: var(--font);
+      font-size: .85rem;
+      color: var(--text);
+      outline: none;
+      transition: border-color .15s;
+    }
+    .form-control:focus { border-color: var(--sap-blue); box-shadow: 0 0 0 3px var(--sap-blue-pale); }
+    textarea.form-control { resize: vertical; min-height: 72px; }
+    .modal-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: .5rem;
+      padding: .85rem 1.25rem;
+      border-top: 1px solid var(--border);
+    }
+    .btn-secondary {
+      background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: var(--radius);
+      padding: .45rem 1rem; font-size: .85rem; font-weight: 500;
+      cursor: pointer; transition: all .15s;
+    }
+    .btn-secondary:hover { border-color: var(--sap-blue); color: var(--sap-blue); }
+    .btn-primary {
+      background: var(--sap-blue); color: #fff;
+      border: none; border-radius: var(--radius);
+      padding: .45rem 1.1rem; font-size: .85rem; font-weight: 600;
+      cursor: pointer; transition: background .15s;
+    }
+    .btn-primary:hover { background: var(--sap-blue-dark); }
+    .btn-danger-solid {
+      background: var(--danger); color: #fff;
+      border: none; border-radius: var(--radius);
+      padding: .45rem 1.1rem; font-size: .85rem; font-weight: 600;
+      cursor: pointer; transition: background .15s;
+    }
+    .btn-danger-solid:hover { background: #8a0018; }
+
+    /* Delete confirm modal */
+    #delete-modal .modal-box { max-width: 380px; }
+    #delete-modal .modal-body { gap: .5rem; }
+    #delete-modal h4 { font-size: .88rem; font-weight: 600; }
+    #delete-modal p { font-size: .82rem; color: var(--text-muted); }
+
+    /* ── Toast ──────────────────────────────────────────────────────────── */
+    #toast-container {
+      position: fixed;
+      bottom: 1.25rem;
+      right: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: .5rem;
+      z-index: 9999;
+    }
+    .toast {
+      display: flex;
+      align-items: center;
+      gap: .6rem;
+      padding: .7rem 1rem;
+      border-radius: var(--radius);
+      font-size: .82rem;
+      font-weight: 500;
+      min-width: 240px;
+      max-width: 360px;
+      box-shadow: var(--shadow-lg);
+      animation: toast-in .25s ease;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    @keyframes toast-in {
+      from { opacity: 0; transform: translateX(20px); }
+      to   { opacity: 1; transform: translateX(0); }
+    }
+    .toast.success { border-color: var(--success); }
+    .toast.error   { border-color: var(--danger);  }
+    .toast.info    { border-color: var(--sap-blue); }
+    .toast-dot {
+      width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+    }
+    .toast.success .toast-dot { background: var(--success); }
+    .toast.error   .toast-dot { background: var(--danger);  }
+    .toast.info    .toast-dot { background: var(--sap-blue); }
+
+    /* ── Upload zone in chat ────────────────────────────────────────────── */
+    .file-upload-zone {
+      border: 2px dashed var(--border);
+      border-radius: var(--radius-lg);
+      padding: 1.5rem;
+      text-align: center;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all .2s;
+      margin-top: .75rem;
+    }
+    .file-upload-zone:hover, .file-upload-zone.drag-over {
+      border-color: var(--sap-blue);
+      background: var(--sap-blue-pale);
+      color: var(--sap-blue);
+    }
+    .file-upload-zone p { font-size: .82rem; margin-top: .4rem; }
+
+    /* ── Responsive tweaks ──────────────────────────────────────────────── */
+    @media (max-width: 900px) {
+      :root { --sidebar-w: 0px; --panel-w: 0px; }
+      #app { grid-template-columns: 1fr; }
+      #sidebar, #rules-panel { display: none; }
+    }
+
+    /* ── Rules compact table ────────────────────────────────────────────── */
+    .panel-filter-bar {
+      padding: .5rem .6rem;
+      border-bottom: 1px solid var(--border-light);
+      flex-shrink: 0;
+    }
+    .rules-tbl-wrap { flex: 1; overflow-y: auto; }
+    .rules-tbl { width: 100%; border-collapse: collapse; }
+    .rules-tbl thead th {
+      position: sticky; top: 0; background: var(--surface); z-index: 1;
+      padding: .38rem .45rem;
+      font-size: .66rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: .05em; color: var(--text-muted);
+      border-bottom: 2px solid var(--border); white-space: nowrap;
+    }
+    .rule-tr {
+      cursor: pointer;
+      border-bottom: 1px solid var(--border-light);
+      transition: background .1s;
+    }
+    .rule-tr:hover { background: #f8fafb; }
+    .rule-tr.expanded { background: var(--sap-blue-pale); }
+    .rule-tr.inactive { opacity: .5; }
+    .rule-tr td { padding: .38rem .45rem; vertical-align: middle; font-size: .77rem; }
+    .expand-arrow {
+      display: inline-block; color: var(--text-muted);
+      font-size: .62rem; transition: transform .18s;
+      user-select: none; line-height: 1;
+    }
+    .rule-tr.expanded .expand-arrow { transform: rotate(90deg); color: var(--sap-blue); }
+    .rtbl-name {
+      max-width: 0; width: 100%;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-weight: 600; color: var(--text);
+    }
+    .rule-tr:hover .rtbl-name { color: var(--sap-blue); }
+    .icon-btn {
+      background: none; border: none; padding: .15rem .22rem;
+      cursor: pointer; border-radius: 3px;
+      color: var(--text-muted); transition: all .12s;
+    }
+    .icon-btn:hover { background: var(--border-light); color: var(--sap-blue); }
+    .icon-btn.del:hover { color: var(--danger); }
+
+    /* Tooltip via data-tip attribute */
+    [data-tip] { position: relative; }
+    [data-tip]::after {
+      content: attr(data-tip);
+      position: absolute;
+      bottom: calc(100% + 5px); left: 0;
+      min-width: 160px; max-width: 260px;
+      background: #1D2D3E; color: #e2e8f0;
+      font-size: .7rem; font-family: 'Cascadia Code','Consolas',monospace;
+      padding: .35rem .55rem; border-radius: 5px;
+      white-space: pre-wrap; word-break: break-all;
+      pointer-events: none; opacity: 0;
+      transition: opacity .15s .08s;
+      z-index: 9999; box-shadow: 0 4px 12px rgba(0,0,0,.25);
+    }
+    [data-tip]:hover::after { opacity: 1; }
+
+    /* Expanded detail row */
+    .rule-detail-tr { display: none; }
+    .rule-detail-tr.visible { display: table-row; }
+    .rule-detail-tr > td {
+      background: var(--bg);
+      border-bottom: 2px solid var(--border);
+      padding: .7rem .9rem .7rem 1.6rem;
+    }
+    .detail-grid {
+      display: grid; grid-template-columns: 1fr 1fr;
+      gap: .25rem .8rem; margin-bottom: .5rem;
+    }
+    .detail-field { display: flex; flex-direction: column; gap: .1rem; }
+    .detail-lbl { font-size: .63rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+    .detail-val { font-size: .77rem; color: var(--text); word-break: break-word; }
+    .detail-desc { font-size: .77rem; color: var(--text-muted); line-height: 1.5; margin-bottom: .45rem; }
+    .detail-code-block {
+      font-family: 'Cascadia Code','Consolas',monospace; font-size: .7rem;
+      background: #1e293b; color: #7dd3fc;
+      border-radius: 5px; padding: .4rem .6rem;
+      margin: .3rem 0 .5rem; white-space: pre-wrap;
+      word-break: break-all; max-height: 80px; overflow-y: auto;
+    }
+    .detail-actions-row { display: flex; gap: .3rem; justify-content: flex-end; }
+
+    /* ── 2-phase Add Rule modal ─────────────────────────────────────────── */
+    .modal-hint { font-size: .82rem; color: var(--text-muted); line-height: 1.55; margin-bottom: .75rem; }
+    .gen-ctx-row { display: flex; align-items: center; gap: .5rem; margin-top: .5rem; font-size: .8rem; color: var(--text-muted); }
+    .gen-domain-chip {
+      background: var(--sap-blue-pale); color: var(--sap-blue);
+      border: 1px solid #c5d9f0; border-radius: 20px;
+      padding: .15rem .65rem; font-size: .75rem; font-weight: 600;
+    }
+    .rationale-box {
+      display: flex; gap: .55rem;
+      background: #fffbeb; border: 1px solid #fde68a;
+      border-radius: var(--radius); padding: .55rem .7rem; margin-bottom: .7rem;
+    }
+    .rationale-box.hidden { display: none; }
+    .rationale-icon { font-size: .9rem; flex-shrink: 0; line-height: 1.5; }
+    .rationale-label { font-size: .67rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #92400e; margin-bottom: .15rem; }
+    .rationale-text  { font-size: .78rem; color: #78350f; line-height: 1.5; }
+    textarea.code-area { font-family: 'Cascadia Code','Consolas',monospace; font-size: .78rem; }
+    .modal-generating {
+      position: absolute; inset: 0;
+      background: rgba(255,255,255,.9);
+      border-radius: var(--radius-lg);
+      display: none; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: .65rem; z-index: 20;
+    }
+    .modal-generating.show { display: flex; }
+    .modal-spin {
+      width: 28px; height: 28px;
+      border: 3px solid var(--border); border-top-color: var(--sap-blue);
+      border-radius: 50%; animation: spin .65s linear infinite;
+    }
+    .modal-gen-txt { font-size: .8rem; color: var(--text-muted); }
+    .modal-box { position: relative; }
+
+    /* ── Project switcher ───────────────────────────────────────────────────── */
+    .project-box {
+      margin: .75rem .75rem .25rem;
+      background: rgba(255,255,255,.05);
+      border: 1px solid rgba(255,255,255,.08);
+      border-radius: var(--radius);
+      padding: .55rem .6rem .6rem;
+    }
+    .project-box-title {
+      font-size: .64rem; font-weight: 700; letter-spacing: .08em;
+      text-transform: uppercase; color: rgba(200,212,224,.5);
+      margin-bottom: .35rem; display: flex; align-items: center;
+    }
+    #project-select {
+      width: 100%;
+      background: #16222f; color: #fff;
+      border: 1px solid rgba(255,255,255,.15);
+      border-radius: 6px; padding: .38rem .5rem;
+      font-size: .82rem; font-weight: 600; outline: none; cursor: pointer;
+    }
+    #project-select:focus { border-color: var(--sap-blue-light); }
+    .project-actions { display: flex; gap: .3rem; margin-top: .45rem; }
+    .project-act-btn {
+      flex: 1; display: flex; align-items: center; justify-content: center; gap: .25rem;
+      background: rgba(255,255,255,.08); color: var(--sidebar-text);
+      border: 1px solid rgba(255,255,255,.1); border-radius: 5px;
+      padding: .28rem .3rem; font-size: .7rem; font-weight: 500;
+      cursor: pointer; transition: background .15s;
+    }
+    .project-act-btn:hover { background: rgba(255,255,255,.16); color: #fff; }
+    .project-act-btn.danger:hover { background: rgba(176,0,32,.45); }
+    .project-desc {
+      font-size: .7rem; color: rgba(200,212,224,.55); margin-top: .35rem;
+      line-height: 1.35; overflow: hidden; text-overflow: ellipsis;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    }
+    #domain-list { overflow-y: auto; min-height: 0; }
+    .check-list {
+      display: grid; grid-template-columns: 1fr 1fr; gap: .3rem .75rem;
+      max-height: 220px; overflow-y: auto;
+      border: 1px solid var(--border); border-radius: var(--radius);
+      padding: .55rem .7rem;
+    }
+    .check-list label { display: flex; align-items: center; gap: .4rem; font-size: .8rem; cursor: pointer; }
+    .check-list .cnt { color: var(--text-muted); font-size: .72rem; margin-left: auto; }
+    .radio-row { display: flex; flex-direction: column; gap: .4rem; }
+    .radio-row label { display: flex; align-items: center; gap: .45rem; font-size: .84rem; cursor: pointer; }
+    .form-help { font-size: .74rem; color: var(--text-muted); }
+
+    /* ── Sheet grouping ── */
+    .sheet-group-tr td {
+      background: #eef3f9; color: var(--sap-blue-dark);
+      font-size: .74rem; font-weight: 700; padding: .4rem .6rem;
+      border-top: 1px solid #c5d9f0; border-bottom: 1px solid #c5d9f0;
+    }
+    .sheet-group-tr .cnt { color: var(--text-muted); font-weight: 500; margin-left: .3rem; }
+    .crt-sheet { font-size: .7rem; color: #0369a1; font-weight: 600; max-width: 120px; }
+    #filter-sheet { flex: 0 0 auto; max-width: 150px; }
+
+    /* ── Data-profile badge (label truncates, remove button always visible) ── */
+    .eda-badge {
+      align-items: center; gap: .3rem; min-width: 0; max-width: 360px;
+      background: #e0f2fe; border: 1px solid #bae6fd; color: #0369a1;
+      border-radius: 6px; padding: .15rem .25rem .15rem .55rem;
+      font-size: .74rem; font-weight: 500;
+    }
+    .eda-badge-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .eda-badge-x {
+      flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+      width: 18px; height: 18px; border-radius: 4px;
+      background: none; border: none; color: inherit; cursor: pointer; font-size: .8rem; line-height: 1;
+    }
+    .eda-badge-x:hover { background: #bae6fd; color: var(--danger); }
+
+    /* ── Clarification multi-select chips ── */
+    .clarify-option {
+      padding: .28rem .6rem; font-size: .76rem; font-family: var(--font);
+      border: 1px solid var(--border); border-radius: 99px;
+      background: var(--bg); color: var(--text);
+      cursor: pointer; transition: all .15s;
+    }
+    .clarify-option:hover { border-color: var(--sap-blue); color: var(--sap-blue); }
+    .clarify-option.selected {
+      background: var(--sap-blue-pale); border-color: var(--sap-blue);
+      color: var(--sap-blue); font-weight: 600;
+    }
+    .clarify-option.selected::before { content: '\2713  '; }
+    .clarify-hint { font-size: .7rem; font-weight: 500; color: var(--text-muted); margin-left: .3rem; }
+  </style>
+</head>
+<body>
+
+<!-- Toast container -->
+<div id="toast-container"></div>
+
+<!-- Edit / Create Rule Modal -->
+<div class="modal-backdrop hidden" id="rule-modal">
+  <div class="modal-box">
+    <!-- Generating overlay -->
+    <div class="modal-generating" id="modal-generating">
+      <div class="modal-spin"></div>
+      <div class="modal-gen-txt">Generating rule&#8230;</div>
+    </div>
+
+    <div class="modal-header">
+      <h3 id="modal-title">Add Rule</h3>
+      <button class="modal-close" onclick="closeModal()">&#10005;</button>
+    </div>
+
+    <!-- Phase 1: Describe → Generate -->
+    <div id="modal-phase-1">
+      <div class="modal-body">
+        <p class="modal-hint">Describe the validation rule in plain language. AI will generate the complete rule definition for you to review and edit before saving.</p>
+        <div class="form-group full">
+          <label class="form-label">What rule do you want to add?</label>
+          <textarea class="form-control" id="f-user-desc" rows="4"
+            placeholder="e.g. Vendor tax number must follow the format XX/XXX/XXXXX and cannot be empty for domestic vendors"></textarea>
+        </div>
+        <div class="gen-ctx-row">
+          <span>Domain:</span>
+          <span class="gen-domain-chip" id="gen-domain-chip">—</span>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn-primary" id="generate-single-btn" onclick="generateSingleRule()">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+          Generate Rule
+        </button>
+      </div>
+    </div>
+
+    <!-- Phase 2: Review & edit -->
+    <div id="modal-phase-2" class="hidden">
+      <div class="modal-body">
+        <div class="rationale-box hidden" id="rationale-box">
+          <div class="rationale-icon">&#128161;</div>
+          <div>
+            <div class="rationale-label">AI Rationale</div>
+            <div class="rationale-text" id="f-rationale"></div>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Domain *</label>
+            <select class="form-control" id="f-domain" required></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Sub-topic</label>
+            <select class="form-control" id="f-subtopic"></select>
+          </div>
+        </div>
+        <div class="form-group full">
+          <label class="form-label">Rule Name *</label>
+          <input type="text" class="form-control" id="f-name" placeholder="e.g. Vendor Tax Number Format Check" />
+        </div>
+        <div class="form-group full">
+          <label class="form-label">Source Sheet</label>
+          <input type="text" class="form-control" id="f-sheet" list="sheet-options" maxlength="200" placeholder="Excel sheet this rule applies to (optional)" />
+          <datalist id="sheet-options"></datalist>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">SAP Field</label>
+            <input type="text" class="form-control" id="f-field" placeholder="e.g. STCD1" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">SAP Table</label>
+            <input type="text" class="form-control" id="f-table" placeholder="e.g. LFA1" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Rule Type *</label>
+            <select class="form-control" id="f-type">
+              <option value="mandatory">Mandatory</option>
+              <option value="format">Format</option>
+              <option value="range">Range</option>
+              <option value="uniqueness">Uniqueness</option>
+              <option value="referential">Referential</option>
+              <option value="consistency">Consistency</option>
+              <option value="completeness">Completeness</option>
+              <option value="custom">Custom</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Severity *</label>
+            <select class="form-control" id="f-severity">
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium" selected>Medium</option>
+              <option value="low">Low</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Condition</label>
+            <input type="text" class="form-control" id="f-condition" placeholder="e.g. REGEX MATCH" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Expected Value / Pattern</label>
+            <input type="text" class="form-control" id="f-expected" placeholder="e.g. ^[0-9]{2}/[0-9]{3}/[0-9]{5}$" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Error Number</label>
+            <input type="text" class="form-control" id="f-error-number" placeholder="e.g. VM-001" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Error Message</label>
+            <input type="text" class="form-control" id="f-error-message" placeholder="e.g. Vendor name must not be empty" />
+          </div>
+        </div>
+        <div class="form-group full">
+          <label class="form-label">Description *</label>
+          <textarea class="form-control" id="f-desc" rows="2" placeholder="What does this rule validate and why?"></textarea>
+        </div>
+        <div class="form-group full">
+          <label class="form-label">Validation Code</label>
+          <textarea class="form-control code-area" id="f-validation-code" rows="2"
+            placeholder="e.g. SELECT LIFNR FROM LFA1 WHERE STCD1 NOT REGEXP '...'"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-secondary" id="back-to-desc-btn" onclick="backToDescPhase()" style="display:none">&#8592; Regenerate</button>
+        <button class="btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn-primary" id="modal-save-btn" onclick="saveRule()">Save Rule</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Delete Confirm Modal -->
+<div class="modal-backdrop hidden" id="delete-modal">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h3>Delete Rule</h3>
+      <button class="modal-close" onclick="closeDeleteModal()">&#10005;</button>
+    </div>
+    <div class="modal-body">
+      <h4 id="delete-rule-name">Rule Name</h4>
+      <p>This action cannot be undone. The rule will be permanently removed from the library.</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" onclick="closeDeleteModal()">Cancel</button>
+      <button class="btn-danger-solid" id="confirm-delete-btn">Delete Rule</button>
+    </div>
+  </div>
+</div>
+
+<!-- Delete All Confirm Modal -->
+<div class="modal-backdrop hidden" id="delete-all-modal">
+  <div class="modal-box" style="max-width:420px">
+    <div class="modal-header">
+      <h3 style="color:var(--danger)">&#9888; Delete All Rules</h3>
+      <button class="modal-close" onclick="closeDeleteAllModal()">&#10005;</button>
+    </div>
+    <div class="modal-body">
+      <p style="font-size:.85rem">This will <strong>permanently delete all <span id="delete-all-count">0</span> rules</strong> for <strong id="delete-all-domain">this domain</strong>.</p>
+      <p style="font-size:.82rem;color:var(--danger);margin-top:.4rem">This action cannot be undone.</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" onclick="closeDeleteAllModal()">Cancel</button>
+      <button class="btn-danger-solid" id="confirm-delete-all-btn">Delete All Rules</button>
+    </div>
+  </div>
+</div>
+
+<!-- Project Create / Edit Modal -->
+<div class="modal-backdrop hidden" id="project-modal">
+  <div class="modal-box" style="max-width:480px">
+    <div class="modal-header">
+      <h3 id="project-modal-title">New Project</h3>
+      <button class="modal-close" onclick="closeProjectModal()">&#10005;</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group full">
+        <label class="form-label">Project Name *</label>
+        <input type="text" class="form-control" id="p-name" maxlength="200" placeholder="e.g. S/4HANA Migration — Plant 1000" />
+      </div>
+      <div class="form-group full">
+        <label class="form-label">Description</label>
+        <textarea class="form-control" id="p-desc" rows="2" placeholder="Optional — scope, client, wave, etc."></textarea>
+      </div>
+      <div class="form-group full" id="p-import-group">
+        <label class="form-label">Start with rules from</label>
+        <select class="form-control" id="p-import-from"></select>
+        <span class="form-help">Rules are copied as independent rules — later changes in either project do not affect the other.</span>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" onclick="closeProjectModal()">Cancel</button>
+      <button class="btn-primary" id="project-save-btn" onclick="saveProject()">Create Project</button>
+    </div>
+  </div>
+</div>
+
+<!-- Import From Project Modal -->
+<div class="modal-backdrop hidden" id="import-modal">
+  <div class="modal-box" style="max-width:540px">
+    <div class="modal-header">
+      <h3>Import Rules from Another Project</h3>
+      <button class="modal-close" onclick="closeImportModal()">&#10005;</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-hint" style="margin-bottom:0">Copy rules into <strong id="import-target-name"></strong>. Imported rules are independent copies.</p>
+      <div class="form-group full">
+        <label class="form-label">Source Project *</label>
+        <select class="form-control" id="import-source" onchange="loadImportDomains()"></select>
+      </div>
+      <div class="form-group full">
+        <label class="form-label" style="display:flex;align-items:center">Domains
+          <a href="#" style="margin-left:auto;font-size:.72rem;font-weight:500;color:var(--sap-blue)" onclick="event.preventDefault();toggleImportAll()">Select / clear all</a>
+        </label>
+        <div class="check-list" id="import-domains"></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:.45rem;font-size:.82rem;cursor:pointer">
+        <input type="checkbox" id="import-skip-dup" checked /> Skip rules whose name already exists in the same domain
+      </label>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" onclick="closeImportModal()">Cancel</button>
+      <button class="btn-primary" id="import-btn" onclick="confirmImport()">Import Rules</button>
+    </div>
+  </div>
+</div>
+
+<!-- Delete Project Modal -->
+<div class="modal-backdrop hidden" id="delete-project-modal">
+  <div class="modal-box" style="max-width:420px">
+    <div class="modal-header">
+      <h3 style="color:var(--danger)">&#9888; Delete Project</h3>
+      <button class="modal-close" onclick="closeDeleteProjectModal()">&#10005;</button>
+    </div>
+    <div class="modal-body">
+      <p style="font-size:.85rem">Delete project <strong id="delete-project-name"></strong> and <strong>all <span id="delete-project-count">0</span> of its rules</strong>?</p>
+      <p style="font-size:.82rem;color:var(--danger);margin-top:.4rem">This action cannot be undone. Other projects are not affected.</p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" onclick="closeDeleteProjectModal()">Cancel</button>
+      <button class="btn-danger-solid" id="confirm-delete-project-btn" onclick="confirmDeleteProject()">Delete Project</button>
+    </div>
+  </div>
+</div>
+
+<!-- Excel Export Modal -->
+<div class="modal-backdrop hidden" id="export-modal">
+  <div class="modal-box" style="max-width:440px">
+    <div class="modal-header">
+      <h3>Export Rules to Excel</h3>
+      <button class="modal-close" onclick="closeExportModal()">&#10005;</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-hint" style="margin-bottom:0">Workbook contains a <strong>Summary</strong> sheet, <strong>one sheet per domain</strong> with every rule column, and a <strong>Field Coverage</strong> sheet (rules per SAP table/field).</p>
+      <div class="form-group full">
+        <label class="form-label">Scope</label>
+        <div class="radio-row">
+          <label><input type="radio" name="export-scope" value="project" checked /> Entire project (all domains)</label>
+          <label id="export-scope-domain-lbl"><input type="radio" name="export-scope" value="domain" /> Current domain only — <span id="export-domain-name"></span></label>
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:.45rem;font-size:.82rem;cursor:pointer">
+        <input type="checkbox" id="export-active-only" /> Active rules only
+      </label>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" onclick="exportRulesJson()">Export JSON</button>
+      <button class="btn-primary" id="export-excel-btn" onclick="exportRulesExcel()">Download Excel</button>
+    </div>
+  </div>
+</div>
+
+<!-- App Shell -->
+<div id="app">
+
+  <!-- Nav bar -->
+  <nav id="navbar">
+    <div class="nav-brand">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/>
+      </svg>
+      SAP Rules Validator
+    </div>
+    <div class="nav-divider"></div>
+    <nav class="nav-page-tabs">
+      <a href="/" class="nav-page-tab">
+        <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        Data Validation
+      </a>
+      <a href="/sap-rules" class="nav-page-tab active">
+        <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/></svg>
+        SAP Rules
+      </a>
+      <a href="/data-profiling" class="nav-page-tab">
+        <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+        Data Profiling
+      </a>
+      <a href="/validate" class="nav-page-tab">
+        <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        Run Validation
+      </a>
+    </nav>
+    <div class="nav-divider"></div>
+    <div id="context-pill" class="empty">
+      <div id="context-domain-dot"></div>
+      <span id="context-label">No domain selected</span>
+    </div>
+    <div class="nav-spacer"></div>
+    <div class="nav-actions">
+      <button class="nav-btn" onclick="openExportModal()" title="Export rules to Excel">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Export Excel
+      </button>
+      <button class="nav-btn" id="toggle-panel-btn" onclick="togglePanel()" title="Toggle rules panel">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+      </button>
+
+    </div>
+  </nav>
+
+  <!-- Left Sidebar: Domains -->
+  <aside id="sidebar">
+    <div class="project-box">
+      <div class="project-box-title">Project</div>
+      <select id="project-select" onchange="selectProject(this.value)" title="Switch project"></select>
+      <div class="project-desc" id="project-desc"></div>
+      <div class="project-actions">
+        <button class="project-act-btn" onclick="openProjectModal()" title="Create a new project">&#43; New</button>
+        <button class="project-act-btn" onclick="openImportModal()" title="Import rules from another project">&#8615; Import</button>
+        <button class="project-act-btn" onclick="openProjectModal(true)" title="Rename / edit project">&#9998;</button>
+        <button class="project-act-btn danger" onclick="openDeleteProjectModal()" title="Delete project">&#128465;</button>
+      </div>
+    </div>
+    <div class="sidebar-section-title">SAP Domains</div>
+    <div id="domain-list"><!-- populated by JS --></div>
+    <div class="sidebar-footer" id="sidebar-stats">
+      <div class="stat-row"><span>Total Rules</span><span id="stat-total">0</span></div>
+      <div class="stat-row"><span>Active</span><span id="stat-active">0</span></div>
+    </div>
+  </aside>
+
+  <!-- Chat Area -->
+  <main id="chat-area">
+
+    <!-- Welcome screen -->
+    <div id="welcome-screen">
+      <div class="welcome-logo">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2">
+          <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+        </svg>
+      </div>
+      <h2>SAP Data Validation Rules</h2>
+      <p>Select an SAP master data domain to start generating intelligent validation rules using AI. You can create, edit, and manage rules across all SAP modules.</p>
+      <div class="domain-grid" id="welcome-domain-grid"><!-- populated by JS --></div>
+    </div>
+
+    <!-- Messages feed (hidden until domain selected) -->
+    <div id="messages-feed" class="hidden"></div>
+
+    <!-- Typing indicator -->
+    <div id="typing-indicator" class="hidden">
+      <div class="msg-avatar" style="background: linear-gradient(135deg,#0854A0,#1678c8); color:#fff; width:28px; height:28px; font-size:.65rem; font-weight:700; border-radius:50%; display:flex; align-items:center; justify-content:center; flex-shrink:0">AI</div>
+      <span>Generating rules</span>
+      <div class="typing-dots"><span></span><span></span><span></span></div>
+    </div>
+
+    <!-- Chat toolbar -->
+    <div id="chat-toolbar" class="hidden">
+      <button class="toolbar-btn" onclick="document.getElementById('file-input').click()">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+        Upload Sample Data
+      </button>
+      <select id="subtopic-select" title="Filter by sub-topic">
+        <option value="">All Sub-topics</option>
+      </select>
+      <span id="eda-badge" class="eda-badge" style="display:none"></span>
+      <span class="count-chip" id="chat-rules-count">0 rules in library</span>
+    </div>
+
+    <!-- Prompt bar -->
+    <div id="prompt-bar" class="hidden">
+      <textarea id="prompt-input" rows="1" placeholder="Ask me to generate validation rules… e.g. 'Generate rules for material number format validation'"></textarea>
+      <button id="send-btn" onclick="handleSend()">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+      </button>
+    </div>
+
+    <input type="file" id="file-input" accept=".xlsx,.xls,.csv" style="display:none" onchange="handleFileUpload(event)" />
+  </main>
+
+  <!-- Rules Library Panel -->
+  <aside id="rules-panel">
+    <div class="panel-header">
+      <h3>Rules Library</h3>
+      <span class="rules-count-badge" id="panel-rule-count">0</span>
+      <div class="panel-header-spacer"></div>
+      <button class="icon-btn" id="fullscreen-panel-btn" onclick="togglePanelFullscreen()" title="Toggle full screen" style="margin-right:.3rem">
+        <svg id="fs-expand-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        <svg id="fs-collapse-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+      </button>
+      <button class="add-rule-btn" onclick="openAddModal()">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        Add Rule
+      </button>
+      <button class="add-rule-btn" onclick="openDeleteAllModal()" style="background:var(--danger);margin-left:.25rem" title="Delete all rules for this domain">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+        Delete All
+      </button>
+    </div>
+    <div class="panel-filter-bar">
+      <div style="display:flex;gap:.4rem;align-items:center">
+        <input type="text" class="filter-input" id="filter-search"
+          placeholder="&#128269; Search rules..." oninput="filterRules()" style="flex:1" />
+        <select class="filter-select" id="filter-sheet" onchange="filterRules()" title="Filter by source sheet" style="display:none"></select>
+        <button class="icon-btn" id="toggle-expand-all-btn" onclick="toggleExpandAll()" title="Expand All" style="font-size:.7rem;white-space:nowrap;padding:.3rem .5rem;border:1px solid var(--border);border-radius:var(--radius);">
+          <span id="expand-all-label">Expand All</span>
+        </button>
+      </div>
+    </div>
+    <div class="rules-tbl-wrap">
+      <table class="rules-tbl">
+        <thead>
+          <tr>
+            <th style="width:16px"></th>
+            <th>Rule Name</th>
+            <th style="width:48px">Err#</th>
+            <th style="width:54px">Sev.</th>
+            <th style="width:36px">Src</th>
+            <th style="width:48px"></th>
+          </tr>
+        </thead>
+        <tbody id="rules-tbody"></tbody>
+      </table>
+      <div class="empty-state" id="rules-empty-state">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        <p>No rules yet.<br/>Select a domain and start chatting!</p>
+      </div>
+    </div>
+  </aside>
+
+</div><!-- /#app -->
+
+<script>
+'use strict';
+
+// ── State ──────────────────────────────────────────────────────────────────
+const state = {
+  projects: [],
+  activeProject: null,
+  domains: [],
+  activeDomain: null,
+  activeDomainInfo: null,
+  libraryRules: [],
+  editingRuleId: null,
+  deletingRuleId: null,
+  panelVisible: true,
+  pendingFile: null,
+  dataProfile: null,  // { filename, text, domain, sheets } from the Data Profiling tab
+};
+
+// Original prompt/sub-topic per clarification form, keyed by form id
+const clarifyContexts = {};
+
+// ── Icons (Feather-like SVG strings) ──────────────────────────────────────
+const DOMAIN_ICONS = {
+  package:      `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>`,
+  building:     `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>`,
+  users:        `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+  layers:       `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
+  'dollar-sign':`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>`,
+  'bar-chart-2':`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
+  'trending-up':`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>`,
+  user:         `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
+};
+
+// ── Utilities ──────────────────────────────────────────────────────────────
+function ts() {
+  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function showToast(msg, type = 'info') {
+  const c = document.getElementById('toast-container');
+  const t = document.createElement('div');
+  t.className = `toast ${type}`;
+  t.innerHTML = `<div class="toast-dot"></div><span>${escHtml(msg)}</span>`;
+  c.appendChild(t);
+  setTimeout(() => t.remove(), 3500);
+}
+
+function autoResize(el) {
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 160) + 'px';
+}
+
+function scrollChatBottom() {
+  const f = document.getElementById('messages-feed');
+  f.scrollTop = f.scrollHeight;
+}
+
+// ── API helpers ────────────────────────────────────────────────────────────
+async function api(method, path, body = null) {
+  const opts = { method, headers: {} };
+  if (body && !(body instanceof FormData)) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  } else if (body instanceof FormData) {
+    opts.body = body;
+  }
+  const r = await fetch(path, opts);
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.detail || data.message || `HTTP ${r.status}`);
+  return data;
+}
+
+// ── Initialization ─────────────────────────────────────────────────────────
+const PROJECT_STORAGE_KEY = 'sapActiveProject';
+
+function pq() {
+  return 'project_id=' + encodeURIComponent(state.activeProject || '');
+}
+
+function activeProjectInfo() {
+  return state.projects.find(p => p.project_id === state.activeProject) || null;
+}
+
+async function loadProjects() {
+  const res = await api('GET', '/rules/projects');
+  state.projects = res.data || [];
+  const saved = localStorage.getItem(PROJECT_STORAGE_KEY);
+  if (!state.projects.some(p => p.project_id === state.activeProject)) {
+    state.activeProject = state.projects.some(p => p.project_id === saved)
+      ? saved : (state.projects[0]?.project_id || null);
+  }
+  localStorage.setItem(PROJECT_STORAGE_KEY, state.activeProject || '');
+  renderProjectSelect();
+}
+
+function renderProjectSelect() {
+  const sel = document.getElementById('project-select');
+  sel.innerHTML = state.projects.map(p =>
+    `<option value="${escHtml(p.project_id)}" ${p.project_id === state.activeProject ? 'selected' : ''}>${escHtml(p.name)} (${p.rule_count})</option>`
+  ).join('');
+  const info = activeProjectInfo();
+  document.getElementById('project-desc').textContent = info?.description || '';
+  updateContextPill();
+}
+
+function updateContextPill() {
+  const pill = document.getElementById('context-pill');
+  const project = activeProjectInfo();
+  const domain = state.activeDomainInfo;
+  const parts = [];
+  if (project) parts.push(project.name);
+  parts.push(domain ? domain.label : 'No domain selected');
+  pill.classList.toggle('empty', !domain);
+  document.getElementById('context-label').textContent = parts.join('  ›  ');
+  document.getElementById('context-domain-dot').style.background = domain ? domain.color : '';
+}
+
+async function loadDomains() {
+  const res = await api('GET', `/rules/domains?${pq()}`);
+  state.domains = res.data;
+  renderSidebarDomains();
+  renderWelcomeGrid();
+  await refreshStats();
+}
+
+async function selectProject(projectId) {
+  if (!projectId || projectId === state.activeProject) return;
+  state.activeProject = projectId;
+  localStorage.setItem(PROJECT_STORAGE_KEY, projectId);
+
+  // Projects are fully isolated: reset domain, chat and library view
+  state.activeDomain = null;
+  state.activeDomainInfo = null;
+  state.libraryRules = [];
+  clearPendingFile();
+  document.getElementById('messages-feed').innerHTML = '';
+  document.getElementById('messages-feed').classList.add('hidden');
+  document.getElementById('chat-toolbar').classList.add('hidden');
+  document.getElementById('prompt-bar').classList.add('hidden');
+  document.getElementById('welcome-screen').style.display = '';
+  document.getElementById('filter-search').value = '';
+  renderLibrary();
+  renderProjectSelect();
+  try {
+    await loadDomains();
+    showToast(`Switched to project "${activeProjectInfo()?.name || ''}".`, 'info');
+  } catch (e) {
+    showToast('Could not load project: ' + e.message, 'error');
+  }
+}
+
+// Data profile handed over from the Data Profiling (EDA) tab
+const EDA_STORAGE_KEY = 'sapEdaContext';
+
+function loadDataProfile() {
+  try {
+    const raw = localStorage.getItem(EDA_STORAGE_KEY);
+    state.dataProfile = raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    state.dataProfile = null;
+  }
+  renderDataProfileBadge();
+
+  // Arrived via "Send to SAP Rules" with a target domain
+  const domain = new URLSearchParams(location.search).get('domain');
+  if (domain && state.domains.some(d => d.id === domain)) {
+    selectDomain(domain);
+    history.replaceState(null, '', location.pathname);
+  }
+  if (state.dataProfile && domain) {
+    showToast(`Data profile from "${state.dataProfile.filename}" attached to rule generation.`, 'success');
+  }
+}
+
+function renderDataProfileBadge() {
+  const badge = document.getElementById('eda-badge');
+  const p = state.dataProfile;
+  if (!p?.text) { badge.style.display = 'none'; return; }
+  const sheets = (p.sheets || []).length;
+  badge.style.display = 'inline-flex';
+  badge.innerHTML = `
+    <span class="eda-badge-label">📊 Profile: ${escHtml(p.filename)}${sheets ? ` (${sheets} sheet${sheets !== 1 ? 's' : ''})` : ''}</span>
+    <button type="button" class="eda-badge-x" onclick="clearDataProfile()" title="Remove data profile" aria-label="Remove data profile">✕</button>`;
+  badge.querySelector('.eda-badge-label').title =
+    'This data profile is sent with every Generate request.\n\n' + p.text.slice(0, 1500);
+}
+
+function clearDataProfile() {
+  localStorage.removeItem(EDA_STORAGE_KEY);
+  state.dataProfile = null;
+  renderDataProfileBadge();
+  showToast('Data profile removed. You can re-attach it from Data Profiling → History.', 'info');
+}
+
+async function init() {
+  try {
+    await loadProjects();
+    await loadDomains();
+  } catch (e) {
+    showToast('Could not load domains: ' + e.message, 'error');
+  }
+  populateModalDomainSelect();
+  loadDataProfile();
+
+  // Enter to send, Shift+Enter for newline
+  const inp = document.getElementById('prompt-input');
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
+  });
+  inp.addEventListener('input', () => autoResize(inp));
+
+  // Drag-over for file zone in chat
+  document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('drop', e => {
+    e.preventDefault();
+    if (!state.activeDomain) return;
+    const file = e.dataTransfer.files[0];
+    if (file) stageFile(file);
+  });
+}
+
+// ── Domain selection ───────────────────────────────────────────────────────
+function selectDomain(domainId) {
+  const info = state.domains.find(d => d.id === domainId);
+  if (!info) return;
+
+  state.activeDomain = domainId;
+  state.activeDomainInfo = info;
+
+  updateContextPill();
+
+  // Update sidebar active state
+  document.querySelectorAll('.domain-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.domain === domainId);
+  });
+
+  // Show chat, hide welcome
+  document.getElementById('welcome-screen').style.display = 'none';
+  document.getElementById('messages-feed').classList.remove('hidden');
+  document.getElementById('chat-toolbar').classList.remove('hidden');
+  document.getElementById('prompt-bar').classList.remove('hidden');
+
+  // Populate sub-topic dropdown
+  const sel = document.getElementById('subtopic-select');
+  sel.innerHTML = '<option value="">All Sub-topics</option>';
+  (info.sub_topics || []).forEach(st => {
+    const o = document.createElement('option');
+    o.value = st; o.textContent = st;
+    sel.appendChild(o);
+  });
+
+  // Initial greeting if messages feed is empty
+  const feed = document.getElementById('messages-feed');
+  if (feed.children.length === 0) {
+    addAIMessage(
+      `Hello! I'm ready to help you create <strong>${escHtml(info.label)}</strong> validation rules.\n\n` +
+      `You can ask me things like:\n` +
+      `• "Generate rules for material number format validation"\n` +
+      `• "Create rules for the ${escHtml((info.sub_topics || [])[0] || 'General Data')} sub-topic"\n` +
+      `• "What are the mandatory fields I should validate?"\n\n` +
+      `You can also <strong>upload a sample data file</strong> using the toolbar above to generate rules based on your actual data structure.`,
+      []
+    );
+  }
+
+  // Load library rules for this domain
+  loadLibraryRules();
+  document.getElementById('prompt-input').focus();
+}
+
+// ── Sidebar & welcome grid rendering ──────────────────────────────────────
+function renderSidebarDomains() {
+  const list = document.getElementById('domain-list');
+  list.innerHTML = state.domains.map(d => `
+    <div class="domain-item ${state.activeDomain === d.id ? 'active' : ''}"
+         data-domain="${d.id}"
+         onclick="selectDomain('${d.id}')">
+      <div class="domain-icon" style="background:${d.color}20; color:${d.color}">
+        ${DOMAIN_ICONS[d.icon] || ''}
+      </div>
+      <span class="domain-label">${escHtml(d.label)}</span>
+      <span class="domain-badge">${d.rule_count}</span>
+    </div>
+  `).join('');
+}
+
+function renderWelcomeGrid() {
+  document.getElementById('welcome-domain-grid').innerHTML = state.domains.map(d => `
+    <div class="domain-card" onclick="selectDomain('${d.id}')">
+      <div class="domain-card-icon" style="background:${d.color}20; color:${d.color}">
+        ${DOMAIN_ICONS[d.icon] || ''}
+      </div>
+      <span class="domain-card-label">${escHtml(d.label)}</span>
+    </div>
+  `).join('');
+}
+
+async function refreshStats() {
+  try {
+    const res = await api('GET', `/rules/stats?${pq()}`);
+    const s = res.data;
+    document.getElementById('stat-total').textContent = s.total_rules;
+    document.getElementById('stat-active').textContent = s.active_rules;
+  } catch (_) {}
+}
+
+// ── Chat messaging ─────────────────────────────────────────────────────────
+function addUserMessage(text) {
+  const feed = document.getElementById('messages-feed');
+  const div = document.createElement('div');
+  div.className = 'message user';
+  div.innerHTML = `
+    <div class="msg-avatar">You</div>
+    <div class="msg-bubble">
+      <div class="msg-text">${escHtml(text)}</div>
+      <span class="msg-time">${ts()}</span>
+    </div>`;
+  feed.appendChild(div);
+  scrollChatBottom();
+}
+
+function addAIMessage(htmlText, rules = []) {
+  const feed = document.getElementById('messages-feed');
+  const div = document.createElement('div');
+  div.className = 'message ai';
+
+  let rulesHtml = '';
+  if (rules && rules.length > 0) {
+    const showSheet = rules.some(r => r.sheet_name);
+    const tableRows = rules.map((r, i) => buildInlineRuleTableRow(r, i, showSheet)).join('');
+    const saveAllId = `save-all-${Date.now()}`;
+    rulesHtml = `
+      <div class="chat-rules-tbl-wrap">
+        <table class="chat-rules-tbl">
+          <thead><tr>
+            <th>#</th>${showSheet ? '<th>Sheet</th>' : ''}<th>Rule Name</th><th>Field</th><th>Table</th>
+            <th>Type</th><th>Severity</th><th></th>
+          </tr></thead>
+          <tbody>${tableRows}</tbody>
+        </table>
+      </div>
+      <button class="save-all-btn" id="${saveAllId}" onclick="saveAllRules(this, ${JSON.stringify(rules).replace(/"/g,'&quot;')})">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+        Save All to Library (${rules.length})
+      </button>`;
+  }
+
+  // Convert newlines to <br> for the text portion (sanitised above)
+  const formattedText = htmlText.replace(/\n/g, '<br/>');
+
+  div.innerHTML = `
+    <div class="msg-avatar">AI</div>
+    <div class="msg-bubble">
+      <div class="msg-text">${formattedText}</div>
+      ${rulesHtml}
+      <span class="msg-time">${ts()}</span>
+    </div>`;
+  feed.appendChild(div);
+  scrollChatBottom();
+  return div;
+}
+
+function buildInlineRuleTableRow(rule, idx, showSheet = false) {
+  const sev = (rule.severity || 'medium').toLowerCase();
+  const uid = `rule-card-${Date.now()}-${idx}`;
+  const tipParts = [];
+  if (rule.description)    tipParts.push(rule.description);
+  if (rule.condition)      tipParts.push('Condition: ' + rule.condition);
+  if (rule.expected_value)  tipParts.push('Expected: ' + rule.expected_value);
+  const tip = escHtml(tipParts.join('\n'));
+
+  return `
+    <tr class="chat-rule-row" id="${uid}" title="${tip}">
+      <td class="crt-num">${idx + 1}</td>
+      ${showSheet ? `<td class="crt-sheet">${escHtml(rule.sheet_name || '—')}</td>` : ''}
+      <td class="crt-name">${escHtml(rule.rule_name || rule.name || 'Unnamed')}</td>
+      <td class="crt-field">${escHtml(rule.field_name || '-')}</td>
+      <td class="crt-tbl">${escHtml(rule.table_name || '-')}</td>
+      <td><span class="badge badge-type" style="font-size:.6rem;padding:.1rem .35rem">${escHtml(rule.rule_type || 'custom')}</span></td>
+      <td><span class="badge badge-${sev}" style="font-size:.6rem;padding:.1rem .35rem">${sev}</span></td>
+      <td>
+        <button class="save-rule-btn mini" id="btn-${uid}"
+          onclick="event.stopPropagation();saveSingleRule(this, '${uid}', ${JSON.stringify(rule).replace(/"/g,'&quot;')})">
+          + Add
+        </button>
+      </td>
+    </tr>`;
+}
+
+function showTyping() {
+  document.getElementById('typing-indicator').classList.remove('hidden');
+  scrollChatBottom();
+}
+function hideTyping() {
+  document.getElementById('typing-indicator').classList.add('hidden');
+}
+
+// ── Send prompt ────────────────────────────────────────────────────────────
+async function handleSend() {
+  if (!state.activeDomain) {
+    showToast('Please select an SAP domain first.', 'info'); return;
+  }
+  const inp = document.getElementById('prompt-input');
+  const text = inp.value.trim();
+
+  // If a file is pending, run file analysis with whatever prompt the user typed
+  if (state.pendingFile) {
+    const file = state.pendingFile;
+    state.pendingFile = null;
+    clearPendingFile();
+    inp.value = '';
+    inp.style.height = 'auto';
+    await runFileAnalysis(file, text);
+    return;
+  }
+
+  if (!text) return;
+  const subTopic = document.getElementById('subtopic-select').value;
+
+  inp.value = '';
+  inp.style.height = 'auto';
+  inp.disabled = true;
+  document.getElementById('send-btn').disabled = true;
+
+  addUserMessage(text);
+  showTyping();
+
+  try {
+    // Step 1: Check if clarification is needed
+    const clarifyRes = await api('POST', '/rules/clarify', {
+      domain: state.activeDomain,
+      sub_topic: subTopic,
+      prompt: text,
+      data_profile: state.dataProfile?.text || '',
+    });
+
+    if (clarifyRes.needs_clarification && clarifyRes.questions && clarifyRes.questions.length > 0) {
+      hideTyping();
+      // Show clarifying questions in chat
+      await showClarificationQuestions(text, subTopic, clarifyRes.questions);
+      return;
+    }
+
+    // Step 2: No clarification needed — generate directly
+    await generateWithClarifications(text, subTopic, []);
+  } catch (e) {
+    hideTyping();
+    addAIMessage(`⚠️ Sorry, I encountered an error: ${escHtml(e.message)}\n\nPlease check your API keys are configured in the .env file.`, []);
+  } finally {
+    inp.disabled = false;
+    document.getElementById('send-btn').disabled = false;
+    inp.focus();
+  }
+}
+
+async function generateWithClarifications(text, subTopic, clarifications) {
+  showTyping();
+  const inp = document.getElementById('prompt-input');
+  inp.disabled = true;
+  document.getElementById('send-btn').disabled = true;
+
+  try {
+    const countMatch = text.match(/(?:top|generate|give\s+me|create|list|show)\s+(\d+)/i) || text.match(/(\d+)\s*(?:rules|validations)/i);
+    const requestedCount = countMatch ? Math.min(parseInt(countMatch[1], 10), 200) : 6;
+
+    const res = await api('POST', '/rules/generate', {
+      domain: state.activeDomain,
+      sub_topic: subTopic,
+      prompt: text,
+      count: requestedCount,
+      clarifications: clarifications,
+      data_profile: state.dataProfile?.text || '',
+    });
+    hideTyping();
+
+    const rules = res.data || [];
+    const sheetNames = res.sheets || [];
+    const failed = res.failed_sheets || [];
+    if (rules.length === 0) {
+      addAIMessage("I couldn't generate rules for that request. Please try a more specific question about " + escHtml(state.activeDomainInfo.label) + ".", []);
+    } else {
+      const sheetNote = sheetNames.length > 1
+        ? ` across <strong>${sheetNames.length - failed.length} of ${sheetNames.length} sheets</strong> (generated sheet by sheet)`
+        : '';
+      const failNote = failed.length ? `\n⚠️ No rules for: ${failed.map(escHtml).join(', ')} (LLM call failed — try again).` : '';
+      addAIMessage(
+        `Here are <strong>${rules.length} validation rules</strong> I've generated for <strong>${escHtml(state.activeDomainInfo.label)}</strong>${subTopic ? ' — ' + escHtml(subTopic) : ''}${sheetNote}.${failNote}\nReview them below and click <em>Add to Library</em> to save individual rules, or <em>Save All</em> to save them all at once.`,
+        rules
+      );
+    }
+  } catch (e) {
+    hideTyping();
+    addAIMessage(`⚠️ Sorry, I encountered an error: ${escHtml(e.message)}\n\nPlease check your API keys are configured in the .env file.`, []);
+  } finally {
+    inp.disabled = false;
+    document.getElementById('send-btn').disabled = false;
+    inp.focus();
+  }
+}
+
+async function showClarificationQuestions(originalPrompt, subTopic, questions) {
+  // Build a Q&A form inside the chat
+  const qId = 'clarify-' + Date.now();
+  clarifyContexts[qId] = { prompt: originalPrompt, subTopic };
+  let html = `<p style="margin-bottom:.6rem">I have a few questions to better understand your requirements:</p>`;
+  html += `<div id="${qId}" style="display:flex;flex-direction:column;gap:.75rem;">`;
+  questions.forEach((q, i) => {
+    // Support both string and {question, options} formats
+    const qText = typeof q === 'string' ? q : q.question;
+    const options = (typeof q === 'object' && Array.isArray(q.options)) ? q.options : [];
+
+    html += `
+      <div style="display:flex;flex-direction:column;gap:.3rem;">
+        <label style="font-size:.8rem;font-weight:600;color:var(--text)">${i+1}. ${escHtml(qText)}${options.length > 0 ? '<span class="clarify-hint">(select all that apply)</span>' : ''}</label>`;
+
+    if (options.length > 0) {
+      html += `<div class="clarify-options" style="display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.15rem;">`;
+      options.forEach(opt => {
+        html += `<button type="button" class="clarify-option" aria-pressed="false"
+          onclick="toggleClarifyOption(this)" data-idx="${i}">${escHtml(opt)}</button>`;
+      });
+      html += `</div>`;
+    }
+
+    html += `
+        <input type="text" class="clarify-answer" data-question="${escHtml(qText)}" data-idx="${i}"
+          style="padding:.4rem .6rem;border:1px solid var(--border);border-radius:var(--radius);font-size:.82rem;font-family:var(--font);outline:none;"
+          placeholder="${options.length > 0 ? 'Optional — add a custom answer or extra details...' : 'Type your answer...'}" />
+      </div>`;
+  });
+  html += `<div style="display:flex;gap:.4rem;margin-top:.4rem;">
+    <button class="btn-primary" onclick="submitClarifications('${qId}')" style="font-size:.78rem;padding:.35rem .85rem;">
+      Submit & Generate Rules
+    </button>
+    <button class="btn-secondary" onclick="skipClarifications('${qId}')" style="font-size:.78rem;padding:.35rem .75rem;">
+      Skip — Generate Anyway
+    </button>
+  </div>`;
+  html += `</div>`;
+
+  addAIMessageRaw(html);
+}
+
+function addAIMessageRaw(htmlContent) {
+  const feed = document.getElementById('messages-feed');
+  const welcomeScreen = document.getElementById('welcome-screen');
+  if (welcomeScreen) welcomeScreen.style.display = 'none';
+  feed.classList.remove('hidden');
+
+  const time = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+  const msgDiv = document.createElement('div');
+  msgDiv.className = 'message ai';
+  msgDiv.innerHTML = `
+    <div class="msg-avatar">AI</div>
+    <div class="msg-bubble">
+      <div class="msg-text">${htmlContent}</div>
+      <span class="msg-time">${time}</span>
+    </div>`;
+  feed.appendChild(msgDiv);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+// Options like "All of the above" / "All relevant tables" are exclusive of the rest
+const CLARIFY_ALL_OPTION = /^all\b/i;
+
+function toggleClarifyOption(btn) {
+  const group = btn.closest('.clarify-options');
+  const selecting = !btn.classList.contains('selected');
+  if (selecting && group) {
+    const isAll = CLARIFY_ALL_OPTION.test(btn.textContent.trim());
+    group.querySelectorAll('.clarify-option.selected').forEach(b => {
+      if (isAll || CLARIFY_ALL_OPTION.test(b.textContent.trim())) setClarifyOption(b, false);
+    });
+  }
+  setClarifyOption(btn, selecting);
+}
+
+function setClarifyOption(btn, on) {
+  btn.classList.toggle('selected', on);
+  btn.setAttribute('aria-pressed', String(on));
+}
+
+async function submitClarifications(qId) {
+  const container = document.getElementById(qId);
+  const ctx = clarifyContexts[qId];
+  if (!container || !ctx) return;
+  const inputs = container.querySelectorAll('.clarify-answer');
+  const clarifications = [];
+  inputs.forEach(inp => {
+    const idx = inp.dataset.idx;
+    const picked = [...container.querySelectorAll(`.clarify-option.selected[data-idx="${idx}"]`)]
+      .map(b => b.textContent.trim());
+    const custom = inp.value.trim();
+    if (custom && !picked.includes(custom)) picked.push(custom);
+    if (picked.length) {
+      clarifications.push({ question: inp.dataset.question, answer: picked.join(', ') });
+    }
+  });
+
+  if (clarifications.length === 0) {
+    showToast('Please answer at least one question.', 'info');
+    return;
+  }
+
+  // Show user's answers in chat
+  const answersText = clarifications.map(c => `• ${c.question}\n   → ${c.answer}`).join('\n');
+  addUserMessage(answersText);
+
+  // Disable the form
+  disableClarifyForm(container);
+  delete clarifyContexts[qId];
+
+  await generateWithClarifications(ctx.prompt, ctx.subTopic, clarifications);
+}
+
+async function skipClarifications(qId) {
+  const ctx = clarifyContexts[qId];
+  if (!ctx) return;
+  disableClarifyForm(document.getElementById(qId));
+  delete clarifyContexts[qId];
+  addUserMessage('(Skipped clarification — generating rules directly)');
+  await generateWithClarifications(ctx.prompt, ctx.subTopic, []);
+}
+
+function disableClarifyForm(container) {
+  if (!container) return;
+  container.querySelectorAll('input, button, .clarify-option').forEach(el => {
+    el.disabled = true; el.style.pointerEvents = 'none'; el.style.opacity = '0.6';
+  });
+}
+
+// ── Save rules from chat ───────────────────────────────────────────────────
+async function saveSingleRule(btn, cardId, rule) {
+  if (btn.classList.contains('saved') || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    await api('POST', '/rules/save-generated', {
+      project_id: state.activeProject,
+      domain: state.activeDomain,
+      sub_topic: document.getElementById('subtopic-select').value,
+      rules: [rule],
+    });
+    btn.classList.add('saved');
+    btn.textContent = '✓ Saved';
+    const row = document.getElementById(cardId);
+    if (row) row.classList.add('saved');
+    await loadLibraryRules();
+    await refreshSidebarCount();
+    showToast('Rule added to library.', 'success');
+  } catch (e) {
+    btn.disabled = false;
+    showToast('Failed to save: ' + e.message, 'error');
+  }
+}
+
+async function saveAllRules(btn, rules) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = 'Saving…';
+  try {
+    const res = await api('POST', '/rules/save-generated', {
+      project_id: state.activeProject,
+      domain: state.activeDomain,
+      sub_topic: document.getElementById('subtopic-select').value,
+      rules,
+    });
+    btn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg> All Saved`;
+    btn.style.background = 'var(--success-pale)';
+    btn.style.color = 'var(--success)';
+    btn.style.borderColor = 'var(--success)';
+    await loadLibraryRules();
+    await refreshSidebarCount();
+    showToast(`${res.count} rules saved to library.`, 'success');
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = 'Save All to Library';
+    showToast('Failed to save: ' + e.message, 'error');
+  }
+}
+
+// ── File upload & analysis ─────────────────────────────────────────────────
+function handleFileUpload(event) {
+  const file = event.target.files[0];
+  if (file) stageFile(file);
+  event.target.value = '';
+}
+
+function stageFile(file) {
+  if (!state.activeDomain) {
+    showToast('Please select an SAP domain first.', 'info'); return;
+  }
+  state.pendingFile = file;
+  // Show file attachment indicator
+  addAIMessageRaw(
+    `📎 File <strong>${escHtml(file.name)}</strong> is ready for analysis.\n` +
+    `<p style="margin-top:.4rem;font-size:.82rem;color:var(--text-muted)">Type your instructions, dos/don'ts, or any specific requirements in the input below, then press <strong>Send</strong> to start generating rules.</p>` +
+    `<p style="margin-top:.25rem;font-size:.78rem;color:var(--text-muted);font-style:italic">Or just press Send with an empty prompt to analyze with defaults.</p>`
+  );
+  // Show pending file badge near the input
+  showPendingFileBadge(file.name);
+}
+
+function showPendingFileBadge(filename) {
+  let badge = document.getElementById('pending-file-badge');
+  if (!badge) {
+    const bar = document.getElementById('prompt-bar');
+    badge = document.createElement('div');
+    badge.id = 'pending-file-badge';
+    badge.style.cssText = 'display:flex;align-items:center;gap:.35rem;background:var(--sap-blue-pale);border:1px solid #c5d9f0;border-radius:6px;padding:.25rem .6rem;font-size:.75rem;color:var(--sap-blue);font-weight:500;margin-bottom:-.25rem;';
+    bar.parentNode.insertBefore(badge, bar);
+  }
+  badge.innerHTML = `📎 ${escHtml(filename)} <button onclick="clearPendingFile()" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:.85rem;padding:0 .2rem;line-height:1" title="Remove file">✕</button>`;
+}
+
+function clearPendingFile() {
+  state.pendingFile = null;
+  const badge = document.getElementById('pending-file-badge');
+  if (badge) badge.remove();
+}
+
+async function runFileAnalysis(file, userPrompt) {
+  const inp = document.getElementById('prompt-input');
+  inp.disabled = true;
+  document.getElementById('send-btn').disabled = true;
+
+  const msgParts = [`📎 Analyzing: ${file.name}`];
+  if (userPrompt) msgParts.push(` with instructions.`);
+  addUserMessage(msgParts.join(''));
+  showTyping();
+
+  try {
+    const fd = new FormData();
+    fd.append('domain', state.activeDomain);
+    fd.append('file', file);
+    if (userPrompt) fd.append('prompt', userPrompt);
+
+    const res = await api('POST', '/rules/analyze-file', fd);
+    hideTyping();
+
+    const rules = res.data || [];
+    const fi = res.file_info || {};
+    const summary = res.analysis_summary || [];
+
+    // Build summary explanation block
+    let summaryHtml = '';
+    if (summary.length > 0) {
+      summaryHtml = `<div style="background:var(--bg);border:1px solid var(--border-light);border-radius:var(--radius);padding:.65rem .85rem;margin-bottom:.75rem;font-size:.82rem;line-height:1.65">` +
+        `<div style="font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);margin-bottom:.4rem">📋 Analysis Summary</div>` +
+        summary.map(s => {
+          // Convert **bold** markdown to <strong>
+          const formatted = escHtml(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+          // Style checkmarks
+          const styled = formatted
+            .replace(/✅/g, '<span style="color:var(--success)">✅</span>')
+            .replace(/⏭️/g, '<span style="color:var(--warning)">⏭️</span>');
+          return `<div style="margin-bottom:.3rem;padding-left:.3rem">${styled}</div>`;
+        }).join('') +
+        `</div>`;
+    }
+
+    const analyzedCount = fi.analyzed_sheets || fi.sheet_count || 1;
+    const skipped = fi.skipped_sheets || [];
+    const sheetInfo = fi.sheet_count > 1 ? ` across <strong>${analyzedCount} of ${fi.sheet_count} sheets</strong>` : '';
+    const headerMsg = `I've analyzed <strong>${escHtml(fi.filename || file.name)}</strong>${sheetInfo} and generated <strong>${rules.length} validation rules</strong>.`;
+
+    addAIMessageRaw(
+      `<div class="msg-text">${headerMsg}</div>${summaryHtml}`
+    );
+    if (rules.length > 0) {
+      // Add rules table as a separate message
+      addAIMessage('Review the rules below and save the ones you want to keep:', rules);
+    }
+  } catch (e) {
+    hideTyping();
+    addAIMessage(`⚠️ Could not analyze file: ${escHtml(e.message)}`, []);
+  } finally {
+    inp.value = '';
+    inp.disabled = false;
+    document.getElementById('send-btn').disabled = false;
+  }
+}
+
+// ── Rules Library Panel ────────────────────────────────────────────────────
+async function loadLibraryRules() {
+  if (!state.activeDomain) return;
+  try {
+    const res = await api('GET', `/rules/?${pq()}&domain=${encodeURIComponent(state.activeDomain)}`);
+    state.libraryRules = res.data || [];
+    populateSheetFilter();
+    filterRules();
+    document.getElementById('chat-rules-count').textContent =
+      `${state.libraryRules.length} rule${state.libraryRules.length !== 1 ? 's' : ''} in library`;
+  } catch (e) {
+    showToast('Failed to load rules: ' + e.message, 'error');
+  }
+}
+
+function renderLibrary(rules = null) {
+  const data = rules ?? state.libraryRules;
+  document.getElementById('panel-rule-count').textContent = state.libraryRules.length;
+  const tbody = document.getElementById('rules-tbody');
+  const empty = document.getElementById('rules-empty-state');
+  if (data.length === 0) {
+    tbody.innerHTML = '';
+    empty.style.display = 'block';
+    return;
+  }
+  empty.style.display = 'none';
+  const hasSheets = state.libraryRules.some(r => r.sheet_name);
+  if (!hasSheets) {
+    tbody.innerHTML = data.map(r => buildRuleTableRow(r)).join('');
+    return;
+  }
+  tbody.innerHTML = groupBySheet(data).map(([sheet, rows]) => `
+    <tr class="sheet-group-tr"><td colspan="6">&#128196; ${sheet ? escHtml(sheet) : '<em>No sheet</em>'}<span class="cnt">${rows.length} rule${rows.length !== 1 ? 's' : ''}</span></td></tr>
+    ${rows.map(r => buildRuleTableRow(r)).join('')}`).join('');
+}
+
+// Groups ordered by when each sheet's first rule was created (≈ workbook order); unsheeted last
+function groupBySheet(rules) {
+  const groups = new Map();
+  rules.forEach(r => {
+    const key = (r.sheet_name || '').trim();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  });
+  const first = rows => rows.reduce((m, r) => (r.created_at || '') < m ? (r.created_at || '') : m, '\uffff');
+  return [...groups.entries()].sort((a, b) =>
+    (a[0] === '') - (b[0] === '') || first(a[1]).localeCompare(first(b[1])) || a[0].localeCompare(b[0]));
+}
+
+function populateSheetFilter() {
+  const sel = document.getElementById('filter-sheet');
+  const current = sel.value;
+  const sheets = groupBySheet(state.libraryRules).map(([s]) => s);
+  const named = sheets.filter(Boolean);
+  sel.style.display = named.length ? '' : 'none';
+  sel.innerHTML = '<option value="__all__">All sheets</option>' +
+    sheets.map(s => `<option value="${escHtml(s)}">${s ? escHtml(s) : '(No sheet)'}</option>`).join('');
+  sel.value = sheets.includes(current) ? current : '__all__';
+  document.getElementById('sheet-options').innerHTML = named.map(s => `<option value="${escHtml(s)}"></option>`).join('');
+}
+
+function buildRuleTableRow(rule) {
+  const sev = (rule.severity || 'medium').toLowerCase();
+  const src = rule.source || 'manual';
+  const srcLabel = src === 'llm_generated' ? 'AI' : src === 'file_analyzed' ? 'File' : 'Man';
+  const srcClass = src === 'llm_generated' ? 'badge-source-llm' : src === 'file_analyzed' ? 'badge-source-file' : 'badge-source-manual';
+  const tipParts = [];
+  if (rule.expected_value) tipParts.push('Expected: ' + rule.expected_value);
+  if (rule.condition)      tipParts.push('Condition: ' + rule.condition);
+  const tip = tipParts.join('\n');
+
+  const detailRow = `
+    <tr class="rule-detail-tr" id="detail-${rule.rule_id}">
+      <td colspan="6">
+        <div class="detail-grid">
+          ${rule.field_name  ? `<div class="detail-field"><span class="detail-lbl">Field</span><span class="detail-val">${escHtml(rule.field_name)}</span></div>` : ''}
+          ${rule.table_name  ? `<div class="detail-field"><span class="detail-lbl">Table</span><span class="detail-val">${escHtml(rule.table_name)}</span></div>` : ''}
+          ${rule.sheet_name  ? `<div class="detail-field"><span class="detail-lbl">Source Sheet</span><span class="detail-val">${escHtml(rule.sheet_name)}</span></div>` : ''}
+          ${rule.sub_topic   ? `<div class="detail-field"><span class="detail-lbl">Sub-topic</span><span class="detail-val">${escHtml(rule.sub_topic)}</span></div>` : ''}
+          <div class="detail-field"><span class="detail-lbl">Type</span><span class="detail-val">${escHtml(rule.rule_type || 'custom')}</span></div>
+          ${rule.condition      ? `<div class="detail-field"><span class="detail-lbl">Condition</span><span class="detail-val">${escHtml(rule.condition)}</span></div>` : ''}
+          ${rule.expected_value ? `<div class="detail-field"><span class="detail-lbl">Expected</span><span class="detail-val">${escHtml(rule.expected_value)}</span></div>` : ''}
+          ${rule.error_number   ? `<div class="detail-field"><span class="detail-lbl">Error #</span><span class="detail-val" style="font-weight:600;color:var(--danger)">${escHtml(rule.error_number)}</span></div>` : ''}
+          ${rule.error_message  ? `<div class="detail-field"><span class="detail-lbl">Error Message</span><span class="detail-val">${escHtml(rule.error_message)}</span></div>` : ''}
+        </div>
+        ${rule.description ? `<div class="detail-desc">${escHtml(rule.description)}</div>` : ''}
+        ${rule.validation_code ? `<div class="detail-code-block">${escHtml(rule.validation_code)}</div>` : ''}
+        <div class="detail-actions-row">
+          <button class="action-btn toggle-${rule.is_active ? 'on' : 'off'}" onclick="toggleRuleActive('${rule.rule_id}', ${!rule.is_active})">
+            ${rule.is_active ? '&#9673; Deactivate' : '&#9675; Activate'}
+          </button>
+          <button class="action-btn" onclick="openEditModal('${rule.rule_id}')">&#9998; Edit</button>
+          <button class="action-btn del" onclick="openDeleteModal('${rule.rule_id}', ${JSON.stringify(rule.rule_name).replace(/"/g,'&quot;')})">&#128465; Delete</button>
+        </div>
+      </td>
+    </tr>`;
+
+  const mainRow = `
+    <tr class="rule-tr ${rule.is_active ? '' : 'inactive'}" id="row-${rule.rule_id}" onclick="toggleRuleExpand('${rule.rule_id}')">
+      <td><span class="expand-arrow">&#9658;</span></td>
+      <td class="rtbl-name" ${tip ? `data-tip="${escHtml(tip)}"` : ''}>${escHtml(rule.rule_name)}</td>
+      <td style="font-size:.68rem;font-weight:600;color:var(--danger)">${escHtml(rule.error_number || '')}</td>
+      <td><span class="badge badge-${sev}" style="font-size:.6rem;padding:.1rem .3rem">${sev}</span></td>
+      <td><span class="badge ${srcClass}" style="font-size:.6rem;padding:.1rem .3rem">${srcLabel}</span></td>
+      <td onclick="event.stopPropagation()" style="white-space:nowrap">
+        <button class="icon-btn" onclick="openEditModal('${rule.rule_id}')" title="Edit">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+        </button>
+        <button class="icon-btn del" onclick="openDeleteModal('${rule.rule_id}', ${JSON.stringify(rule.rule_name).replace(/"/g,'&quot;')})" title="Delete">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+        </button>
+      </td>
+    </tr>
+    ${detailRow}`;
+  return mainRow;
+}
+
+function toggleRuleExpand(ruleId) {
+  const row    = document.getElementById('row-'    + ruleId);
+  const detail = document.getElementById('detail-' + ruleId);
+  if (!row || !detail) return;
+  const expanded = row.classList.toggle('expanded');
+  detail.classList.toggle('visible', expanded);
+}
+
+let allExpanded = false;
+function toggleExpandAll() {
+  allExpanded = !allExpanded;
+  const rows = document.querySelectorAll('.rule-tr');
+  const details = document.querySelectorAll('.rule-detail-tr');
+  rows.forEach(r => r.classList.toggle('expanded', allExpanded));
+  details.forEach(d => d.classList.toggle('visible', allExpanded));
+  document.getElementById('expand-all-label').textContent = allExpanded ? 'Collapse All' : 'Expand All';
+  document.getElementById('toggle-expand-all-btn').title = allExpanded ? 'Collapse All' : 'Expand All';
+}
+
+function filterRules() {
+  const q = document.getElementById('filter-search').value.toLowerCase();
+  const sheetSel = document.getElementById('filter-sheet');
+  const sheet = sheetSel.style.display === 'none' ? '__all__' : sheetSel.value;
+  const filtered = state.libraryRules.filter(r =>
+    (sheet === '__all__' || (r.sheet_name || '') === sheet) && (
+    !q
+    || r.rule_name?.toLowerCase().includes(q)
+    || r.description?.toLowerCase().includes(q)
+    || r.field_name?.toLowerCase().includes(q)
+    || r.table_name?.toLowerCase().includes(q)
+    || r.sub_topic?.toLowerCase().includes(q)
+    || r.sheet_name?.toLowerCase().includes(q))
+  );
+  renderLibrary(filtered);
+}
+
+async function toggleRuleActive(ruleId, newActive) {
+  try {
+    await api('PUT', `/rules/${ruleId}`, { is_active: newActive });
+    await loadLibraryRules();
+    showToast(`Rule ${newActive ? 'activated' : 'deactivated'}.`, 'success');
+  } catch (e) {
+    showToast('Update failed: ' + e.message, 'error');
+  }
+}
+
+async function refreshSidebarCount() {
+  try {
+    await loadDomains();
+    await loadProjects();
+  } catch (_) {}
+}
+
+// ── Panel toggle ───────────────────────────────────────────────────────────
+function togglePanel() {
+  const app = document.getElementById('app');
+  if (app.classList.contains('panel-fullscreen')) {
+    togglePanelFullscreen();          // exit fullscreen first
+    return;
+  }
+  state.panelVisible = !state.panelVisible;
+  app.classList.toggle('panel-hidden', !state.panelVisible);
+}
+
+function togglePanelFullscreen() {
+  const app = document.getElementById('app');
+  const isFs = app.classList.toggle('panel-fullscreen');
+  // make sure panel is visible
+  if (isFs) app.classList.remove('panel-hidden');
+  state.panelVisible = true;
+  document.getElementById('fs-expand-icon').style.display   = isFs ? 'none' : '';
+  document.getElementById('fs-collapse-icon').style.display = isFs ? ''     : 'none';
+}
+
+// ── Export ─────────────────────────────────────────────────────────────────
+function openExportModal() {
+  const domainLbl = document.getElementById('export-scope-domain-lbl');
+  const radios = document.querySelectorAll('input[name="export-scope"]');
+  if (state.activeDomainInfo) {
+    domainLbl.style.display = '';
+    document.getElementById('export-domain-name').textContent = state.activeDomainInfo.label;
+  } else {
+    domainLbl.style.display = 'none';
+    radios[0].checked = true;
+  }
+  document.getElementById('export-modal').classList.remove('hidden');
+}
+
+function closeExportModal() {
+  document.getElementById('export-modal').classList.add('hidden');
+}
+
+function exportQuery() {
+  const scope = document.querySelector('input[name="export-scope"]:checked')?.value;
+  let q = pq();
+  if (scope === 'domain' && state.activeDomain) q += '&domain=' + encodeURIComponent(state.activeDomain);
+  if (document.getElementById('export-active-only').checked) q += '&is_active=true';
+  return { q, domain: scope === 'domain' ? state.activeDomain : null };
+}
+
+async function exportRulesExcel() {
+  const btn = document.getElementById('export-excel-btn');
+  btn.disabled = true; btn.textContent = 'Preparing…';
+  try {
+    const { q } = exportQuery();
+    const r = await fetch(`/rules/export/excel?${q}`);
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      throw new Error(err.detail || err.message || `HTTP ${r.status}`);
+    }
+    const disp = r.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/);
+    const blob = await r.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = match ? match[1] : 'SAP_Rules.xlsx';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    closeExportModal();
+    showToast('Excel workbook downloaded.', 'success');
+  } catch (e) {
+    showToast('Excel export failed: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Download Excel';
+  }
+}
+
+async function exportRulesJson() {
+  const { q, domain } = exportQuery();
+  try {
+    const res = await api('GET', `/rules/?${q}`);
+    const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    const proj = (activeProjectInfo()?.name || 'project').replace(/[^A-Za-z0-9_-]+/g, '_');
+    a.download = `sap-rules-${proj}-${domain || 'all'}-${new Date().toISOString().slice(0,10)}.json`;
+    a.click();
+    closeExportModal();
+    showToast(`Exported ${res.total} rules.`, 'success');
+  } catch (e) {
+    showToast('Export failed: ' + e.message, 'error');
+  }
+}
+
+// Projects: create / edit / delete / import
+let editingProject = false;
+
+function openProjectModal(edit = false) {
+  editingProject = edit;
+  const info = activeProjectInfo();
+  if (edit && !info) return;
+  document.getElementById('project-modal-title').textContent = edit ? 'Edit Project' : 'New Project';
+  document.getElementById('project-save-btn').textContent = edit ? 'Save Changes' : 'Create Project';
+  document.getElementById('p-name').value = edit ? info.name : '';
+  document.getElementById('p-desc').value = edit ? (info.description || '') : '';
+  document.getElementById('p-import-group').style.display = edit ? 'none' : '';
+  document.getElementById('p-import-from').innerHTML =
+    '<option value="">Empty project — no rules</option>' +
+    state.projects.map(p => `<option value="${escHtml(p.project_id)}">Copy all rules from "${escHtml(p.name)}" (${p.rule_count})</option>`).join('');
+  document.getElementById('project-modal').classList.remove('hidden');
+  setTimeout(() => document.getElementById('p-name').focus(), 60);
+}
+
+function closeProjectModal() {
+  document.getElementById('project-modal').classList.add('hidden');
+}
+
+async function saveProject() {
+  const name = document.getElementById('p-name').value.trim();
+  const description = document.getElementById('p-desc').value.trim();
+  if (!name) { showToast('Project name is required.', 'error'); return; }
+  const btn = document.getElementById('project-save-btn');
+  btn.disabled = true;
+  try {
+    if (editingProject) {
+      await api('PUT', `/rules/projects/${encodeURIComponent(state.activeProject)}`, { name, description });
+      await loadProjects();
+      showToast('Project updated.', 'success');
+    } else {
+      const res = await api('POST', '/rules/projects', {
+        name, description,
+        import_from_project_id: document.getElementById('p-import-from').value,
+      });
+      await loadProjects();
+      await selectProject(res.data.project_id);
+      const n = res.import?.imported || 0;
+      showToast(`Project "${name}" created${n ? ` with ${n} imported rules` : ''}.`, 'success');
+    }
+    closeProjectModal();
+  } catch (e) {
+    showToast('Save failed: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function openDeleteProjectModal() {
+  const info = activeProjectInfo();
+  if (!info) return;
+  if (state.projects.length <= 1) { showToast('Cannot delete the only project.', 'info'); return; }
+  document.getElementById('delete-project-name').textContent = info.name;
+  document.getElementById('delete-project-count').textContent = info.rule_count;
+  document.getElementById('delete-project-modal').classList.remove('hidden');
+}
+
+function closeDeleteProjectModal() {
+  document.getElementById('delete-project-modal').classList.add('hidden');
+}
+
+async function confirmDeleteProject() {
+  const btn = document.getElementById('confirm-delete-project-btn');
+  btn.disabled = true; btn.textContent = 'Deleting…';
+  try {
+    const res = await api('DELETE', `/rules/projects/${encodeURIComponent(state.activeProject)}`);
+    closeDeleteProjectModal();
+    const next = state.projects.find(p => p.project_id !== state.activeProject);
+    await loadProjects();
+    if (next) await selectProject(next.project_id);
+    showToast(res.message || 'Project deleted.', 'info');
+  } catch (e) {
+    showToast('Delete failed: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Delete Project';
+  }
+}
+
+function openImportModal() {
+  const others = state.projects.filter(p => p.project_id !== state.activeProject);
+  if (others.length === 0) { showToast('Create another project first to import from it.', 'info'); return; }
+  document.getElementById('import-target-name').textContent = activeProjectInfo()?.name || '';
+  document.getElementById('import-source').innerHTML = others.map(p =>
+    `<option value="${escHtml(p.project_id)}">${escHtml(p.name)} (${p.rule_count} rules)</option>`
+  ).join('');
+  document.getElementById('import-modal').classList.remove('hidden');
+  loadImportDomains();
+}
+
+function closeImportModal() {
+  document.getElementById('import-modal').classList.add('hidden');
+}
+
+async function loadImportDomains() {
+  const src = document.getElementById('import-source').value;
+  const box = document.getElementById('import-domains');
+  box.innerHTML = '<span class="form-help">Loading…</span>';
+  try {
+    const res = await api('GET', `/rules/domains?project_id=${encodeURIComponent(src)}`);
+    const withRules = (res.data || []).filter(d => d.rule_count > 0);
+    box.innerHTML = withRules.length
+      ? withRules.map(d => `
+          <label><input type="checkbox" value="${escHtml(d.id)}" ${!state.activeDomain || d.id === state.activeDomain ? 'checked' : ''} />
+            ${escHtml(d.label)} <span class="cnt">${d.rule_count}</span></label>`).join('')
+      : '<span class="form-help">This project has no rules.</span>';
+  } catch (e) {
+    box.innerHTML = `<span class="form-help">Failed to load: ${escHtml(e.message)}</span>`;
+  }
+}
+
+function toggleImportAll() {
+  const boxes = [...document.querySelectorAll('#import-domains input[type=checkbox]')];
+  const allOn = boxes.every(b => b.checked);
+  boxes.forEach(b => { b.checked = !allOn; });
+}
+
+async function confirmImport() {
+  const source = document.getElementById('import-source').value;
+  const domains = [...document.querySelectorAll('#import-domains input:checked')].map(b => b.value);
+  if (!source) return;
+  if (domains.length === 0) { showToast('Select at least one domain to import.', 'info'); return; }
+  const btn = document.getElementById('import-btn');
+  btn.disabled = true; btn.textContent = 'Importing…';
+  try {
+    const res = await api('POST', `/rules/projects/${encodeURIComponent(state.activeProject)}/import`, {
+      source_project_id: source,
+      domains,
+      skip_duplicates: document.getElementById('import-skip-dup').checked,
+    });
+    closeImportModal();
+    await refreshSidebarCount();
+    if (state.activeDomain) await loadLibraryRules();
+    showToast(res.message, 'success');
+  } catch (e) {
+    showToast('Import failed: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Import Rules';
+  }
+}
+
+// ── Edit / Create modal ────────────────────────────────────────────────────
+function populateModalDomainSelect() {
+  const sel = document.getElementById('f-domain');
+  sel.innerHTML = state.domains.map(d =>
+    `<option value="${d.id}">${escHtml(d.label)}</option>`
+  ).join('');
+  sel.addEventListener('change', () => updateModalSubtopics());
+}
+
+function updateModalSubtopics(currentSubtopic = '') {
+  const domainId = document.getElementById('f-domain').value;
+  const info = state.domains.find(d => d.id === domainId);
+  const sel = document.getElementById('f-subtopic');
+  sel.innerHTML = '<option value="">— None —</option>' +
+    (info?.sub_topics || []).map(st =>
+      `<option value="${st}" ${st === currentSubtopic ? 'selected' : ''}>${escHtml(st)}</option>`
+    ).join('');
+}
+
+function openAddModal() {
+  state.editingRuleId = null;
+  // Show phase 1, hide phase 2
+  document.getElementById('modal-phase-1').classList.remove('hidden');
+  document.getElementById('modal-phase-2').classList.add('hidden');
+  document.getElementById('modal-generating').classList.remove('show');
+  document.getElementById('modal-title').textContent = 'Add Rule';
+  document.getElementById('f-user-desc').value = '';
+  const info = state.activeDomainInfo;
+  document.getElementById('gen-domain-chip').textContent = info ? info.label : '\u2014';
+  document.getElementById('rule-modal').classList.remove('hidden');
+  setTimeout(() => document.getElementById('f-user-desc').focus(), 60);
+}
+
+async function openEditModal(ruleId) {
+  try {
+    const res = await api('GET', `/rules/${ruleId}`);
+    const r = res.data;
+    state.editingRuleId = ruleId;
+    document.getElementById('modal-title').textContent = 'Edit Rule';
+    // Go straight to phase 2
+    document.getElementById('modal-phase-1').classList.add('hidden');
+    document.getElementById('modal-phase-2').classList.remove('hidden');
+    document.getElementById('rationale-box').classList.add('hidden');
+    document.getElementById('back-to-desc-btn').style.display = 'none';
+    document.getElementById('modal-save-btn').textContent = 'Save Changes';
+    // Fill form
+    document.getElementById('f-domain').value = r.domain || state.activeDomain;
+    updateModalSubtopics(r.sub_topic || '');
+    document.getElementById('f-name').value            = r.rule_name       || '';
+    document.getElementById('f-desc').value            = r.description     || '';
+    document.getElementById('f-field').value           = r.field_name      || '';
+    document.getElementById('f-table').value           = r.table_name      || '';
+    document.getElementById('f-type').value            = r.rule_type       || 'custom';
+    document.getElementById('f-severity').value        = r.severity        || 'medium';
+    document.getElementById('f-condition').value       = r.condition       || '';
+    document.getElementById('f-expected').value        = r.expected_value  || '';
+    document.getElementById('f-error-number').value    = r.error_number    || '';
+    document.getElementById('f-error-message').value   = r.error_message   || '';
+    document.getElementById('f-validation-code').value = r.validation_code || '';
+    document.getElementById('f-sheet').value           = r.sheet_name      || '';
+    document.getElementById('rule-modal').classList.remove('hidden');
+  } catch (e) {
+    showToast('Could not load rule: ' + e.message, 'error');
+  }
+}
+
+function closeModal() {
+  document.getElementById('rule-modal').classList.add('hidden');
+  document.getElementById('modal-generating').classList.remove('show');
+  state.editingRuleId = null;
+}
+
+async function saveRule() {
+  const name = document.getElementById('f-name').value.trim();
+  const desc = document.getElementById('f-desc').value.trim();
+  if (!name || !desc) { showToast('Rule Name and Description are required.', 'error'); return; }
+  const payload = {
+    project_id:      state.activeProject,
+    domain:          document.getElementById('f-domain').value,
+    sub_topic:       document.getElementById('f-subtopic').value,
+    sheet_name:      document.getElementById('f-sheet').value.trim(),
+    rule_name:       name,
+    description:     desc,
+    field_name:      document.getElementById('f-field').value.trim(),
+    table_name:      document.getElementById('f-table').value.trim(),
+    rule_type:       document.getElementById('f-type').value,
+    severity:        document.getElementById('f-severity').value,
+    condition:       document.getElementById('f-condition').value.trim(),
+    expected_value:  document.getElementById('f-expected').value.trim(),
+    error_number:    document.getElementById('f-error-number').value.trim(),
+    error_message:   document.getElementById('f-error-message').value.trim(),
+    validation_code: document.getElementById('f-validation-code').value.trim(),
+  };
+  const btn = document.getElementById('modal-save-btn');
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    if (state.editingRuleId) {
+      await api('PUT', `/rules/${state.editingRuleId}`, payload);
+      showToast('Rule updated.', 'success');
+    } else {
+      await api('POST', '/rules/', payload);
+      showToast('Rule created.', 'success');
+    }
+    closeModal();
+    await loadLibraryRules();
+    await refreshSidebarCount();
+  } catch (e) {
+    showToast('Save failed: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = state.editingRuleId ? 'Save Changes' : 'Save Rule';
+  }
+}
+
+async function generateSingleRule() {
+  const desc = document.getElementById('f-user-desc').value.trim();
+  if (!desc) { showToast('Please describe the rule you want to add.', 'error'); return; }
+  if (!state.activeDomain) { showToast('Please select a domain first.', 'error'); return; }
+  const btn = document.getElementById('generate-single-btn');
+  btn.disabled = true;
+  document.getElementById('modal-generating').classList.add('show');
+  try {
+    const res = await api('POST', '/rules/generate-single', {
+      domain: state.activeDomain,
+      description: desc,
+    });
+    const r = res.data;
+    // Populate form fields
+    document.getElementById('f-domain').value = r.domain || state.activeDomain;
+    updateModalSubtopics(r.sub_topic || '');
+    document.getElementById('f-name').value            = r.rule_name       || '';
+    document.getElementById('f-desc').value            = r.description     || '';
+    document.getElementById('f-field').value           = r.field_name      || '';
+    document.getElementById('f-table').value           = r.table_name      || '';
+    document.getElementById('f-type').value            = r.rule_type       || 'custom';
+    document.getElementById('f-severity').value        = r.severity        || 'medium';
+    document.getElementById('f-condition').value       = r.condition       || '';
+    document.getElementById('f-expected').value        = r.expected_value  || '';
+    document.getElementById('f-error-number').value    = r.error_number    || '';
+    document.getElementById('f-error-message').value   = r.error_message   || '';
+    document.getElementById('f-validation-code').value = r.validation_code || '';
+    document.getElementById('f-sheet').value           = r.sheet_name      || '';
+    // Show rationale callout
+    const rationaleBox = document.getElementById('rationale-box');
+    if (r.rationale) {
+      document.getElementById('f-rationale').textContent = r.rationale;
+      rationaleBox.classList.remove('hidden');
+    } else {
+      rationaleBox.classList.add('hidden');
+    }
+    // Switch to phase 2
+    document.getElementById('modal-phase-1').classList.add('hidden');
+    document.getElementById('modal-phase-2').classList.remove('hidden');
+    document.getElementById('back-to-desc-btn').style.display = 'inline-flex';
+    document.getElementById('modal-save-btn').textContent = 'Save Rule';
+    document.getElementById('modal-title').textContent = 'Review & Save Rule';
+  } catch (e) {
+    showToast('Generation failed: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false;
+    document.getElementById('modal-generating').classList.remove('show');
+  }
+}
+
+function backToDescPhase() {
+  document.getElementById('modal-phase-2').classList.add('hidden');
+  document.getElementById('modal-phase-1').classList.remove('hidden');
+  document.getElementById('modal-title').textContent = 'Add Rule';
+}
+
+// ── Delete modal ───────────────────────────────────────────────────────────
+function openDeleteModal(ruleId, ruleName) {
+  state.deletingRuleId = ruleId;
+  document.getElementById('delete-rule-name').textContent = ruleName;
+  document.getElementById('delete-modal').classList.remove('hidden');
+  document.getElementById('confirm-delete-btn').onclick = confirmDelete;
+}
+
+function closeDeleteModal() {
+  document.getElementById('delete-modal').classList.add('hidden');
+  state.deletingRuleId = null;
+}
+
+async function confirmDelete() {
+  if (!state.deletingRuleId) return;
+  const btn = document.getElementById('confirm-delete-btn');
+  btn.disabled = true; btn.textContent = 'Deleting…';
+  try {
+    await api('DELETE', `/rules/${state.deletingRuleId}`);
+    closeDeleteModal();
+    await loadLibraryRules();
+    await refreshSidebarCount();
+    showToast('Rule deleted.', 'info');
+  } catch (e) {
+    showToast('Delete failed: ' + e.message, 'error');
+    btn.disabled = false; btn.textContent = 'Delete Rule';
+  }
+}
+
+// ── Close modals on backdrop click ────────────────────────────────────────
+document.getElementById('rule-modal').addEventListener('click', e => {
+  if (e.target === document.getElementById('rule-modal')) closeModal();
+});
+document.getElementById('delete-modal').addEventListener('click', e => {
+  if (e.target === document.getElementById('delete-modal')) closeDeleteModal();
+});
+document.getElementById('delete-all-modal').addEventListener('click', e => {
+  if (e.target === document.getElementById('delete-all-modal')) closeDeleteAllModal();
+});
+[['project-modal', closeProjectModal], ['import-modal', closeImportModal],
+ ['delete-project-modal', closeDeleteProjectModal], ['export-modal', closeExportModal]].forEach(([id, close]) => {
+  document.getElementById(id).addEventListener('click', e => { if (e.target.id === id) close(); });
+});
+
+// ── Delete All ─────────────────────────────────────────────────────────────
+function openDeleteAllModal() {
+  if (!state.activeDomain) { showToast('Select a domain first.', 'info'); return; }
+  document.getElementById('delete-all-count').textContent = state.libraryRules.length;
+  document.getElementById('delete-all-domain').textContent = state.activeDomainInfo?.label || state.activeDomain;
+  document.getElementById('delete-all-modal').classList.remove('hidden');
+  const btn = document.getElementById('confirm-delete-all-btn');
+  btn.disabled = false;
+  btn.textContent = 'Delete All Rules';
+  btn.onclick = confirmDeleteAll;
+}
+
+function closeDeleteAllModal() {
+  document.getElementById('delete-all-modal').classList.add('hidden');
+}
+
+async function confirmDeleteAll() {
+  const btn = document.getElementById('confirm-delete-all-btn');
+  btn.disabled = true; btn.textContent = 'Deleting…';
+  try {
+    const res = await api('DELETE', `/rules/?${pq()}&domain=${encodeURIComponent(state.activeDomain)}`);
+    closeDeleteAllModal();
+    await loadLibraryRules();
+    await refreshSidebarCount();
+    showToast(res.message || 'All rules deleted.', 'info');
+  } catch (e) {
+    showToast('Delete all failed: ' + e.message, 'error');
+    btn.disabled = false; btn.textContent = 'Delete All Rules';
+  }
+}
+
+// ── Bootstrap ─────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', init);
+</script>
+</body>
+</html>

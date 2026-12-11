@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Data Validation Service</title>
+  <style>
+    :root {
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --success: #16a34a;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #64748b;
+      --radius: 8px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+
+    header {
+      background: var(--primary);
+      color: #fff;
+      padding: 1rem 2rem;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      box-shadow: 0 2px 8px rgba(0,0,0,.12);
+    }
+    header h1 { font-size: 1.25rem; font-weight: 600; }
+
+    .container {
+      max-width: 1100px;
+      margin: 2rem auto;
+      padding: 0 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem;
+    }
+    .card h2 {
+      font-size: 1.1rem;
+      margin-bottom: 1rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    /* ── Buttons ───────────────────────────────── */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.5rem 1.1rem;
+      border: none;
+      border-radius: var(--radius);
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background .15s;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-danger  { background: var(--danger); color: #fff; }
+    .btn-danger:hover  { background: var(--danger-hover); }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+
+    /* ── Upload area ──────────────────────────── */
+    .drop-zone {
+      border: 2px dashed var(--border);
+      border-radius: var(--radius);
+      padding: 2rem;
+      text-align: center;
+      color: var(--muted);
+      cursor: pointer;
+      transition: border-color .2s, background .2s;
+    }
+    .drop-zone.drag-over {
+      border-color: var(--primary);
+      background: #eff6ff;
+    }
+    .drop-zone input { display: none; }
+
+    /* ── File list ────────────────────────────── */
+    .file-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.875rem;
+    }
+    .file-table th, .file-table td {
+      text-align: left;
+      padding: 0.6rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .file-table th { font-weight: 600; color: var(--muted); font-size: 0.75rem; text-transform: uppercase; }
+    .file-table tr:hover td { background: #f1f5f9; }
+
+    /* ── Query form ───────────────────────────── */
+    .form-group { margin-bottom: 1rem; }
+    .form-group label { display: block; font-weight: 500; margin-bottom: .3rem; font-size: 0.875rem; }
+    .form-group input[type="text"],
+    .form-group textarea {
+      width: 100%;
+      padding: 0.55rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: 0.875rem;
+      font-family: inherit;
+    }
+    .form-group textarea { resize: vertical; min-height: 60px; }
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: .4rem;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }
+
+    /* ── Results ──────────────────────────────── */
+    .results-panel { display: none; }
+    .results-panel.visible { display: block; }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+    .stat-card {
+      background: #f1f5f9;
+      border-radius: var(--radius);
+      padding: 0.75rem 1rem;
+      text-align: center;
+    }
+    .stat-card .value { font-size: 1.5rem; font-weight: 700; }
+    .stat-card .label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; }
+
+    .tab-bar {
+      display: flex;
+      gap: 0;
+      border-bottom: 2px solid var(--border);
+      margin-bottom: 1rem;
+    }
+    .tab-btn {
+      padding: 0.5rem 1rem;
+      background: none;
+      border: none;
+      font-size: 0.875rem;
+      cursor: pointer;
+      color: var(--muted);
+      border-bottom: 2px solid transparent;
+      margin-bottom: -2px;
+      transition: color .15s, border-color .15s;
+    }
+    .tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+
+    .records-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+      overflow-x: auto;
+      display: block;
+    }
+    .records-table th, .records-table td {
+      padding: 0.45rem 0.6rem;
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .records-table th { background: #f1f5f9; position: sticky; top: 0; }
+
+    .download-link {
+      display: inline-flex;
+      align-items: center;
+      gap: .3rem;
+      margin-top: 0.5rem;
+      font-size: 0.875rem;
+      color: var(--primary);
+      text-decoration: none;
+    }
+    .download-link:hover { text-decoration: underline; }
+
+    /* ── Pagination ────────────────────────────── */
+    .pagination {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      margin-top: 1rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid var(--border);
+    }
+    .pagination .btn { padding: 0.35rem 0.75rem; font-size: 0.8rem; }
+    .pagination .page-info {
+      font-size: 0.85rem;
+      color: var(--muted);
+      min-width: 120px;
+      text-align: center;
+    }
+    .page-size-select {
+      padding: 0.3rem 0.5rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      font-size: 0.8rem;
+      background: #fff;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 9999px;
+      font-size: 0.7rem;
+      font-weight: 600;
+    }
+    .badge-success { background: #dcfce7; color: #166534; }
+    .badge-warn   { background: #fef9c3; color: #854d0e; }
+    .badge-danger { background: #fee2e2; color: #991b1b; }
+    .badge-info   { background: #dbeafe; color: #1e40af; }
+    .run-status { margin-top: .75rem; font-size: .85rem; color: var(--muted); display: none; align-items: center; gap: .5rem; }
+    .runs-list { display: flex; flex-direction: column; }
+    .run-item { display: flex; align-items: center; gap: .75rem; padding: .55rem .25rem; border-bottom: 1px solid #e2e8f0; cursor: pointer; }
+    .run-item:hover { background: #f8fafc; }
+    .run-item.active { background: #eff6ff; border-left: 3px solid var(--primary); padding-left: .5rem; }
+    .run-main { flex: 1; min-width: 0; }
+    .run-q { font-size: .85rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .run-meta { font-size: .75rem; color: var(--muted); }
+    .run-del { background: none; border: none; color: var(--muted); cursor: pointer; font-size: .85rem; padding: .2rem .4rem; border-radius: 4px; }
+    .run-del:hover { color: var(--danger); background: #fee2e2; }
+
+    /* ── Toast / alerts ───────────────────────── */
+    .toast {
+      position: fixed;
+      bottom: 1.5rem;
+      right: 1.5rem;
+      padding: 0.75rem 1.25rem;
+      border-radius: var(--radius);
+      color: #fff;
+      font-size: 0.875rem;
+      box-shadow: 0 4px 12px rgba(0,0,0,.15);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity .3s, transform .3s;
+      z-index: 100;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.success { background: var(--success); }
+    .toast.error   { background: var(--danger); }
+
+    .spinner {
+      display: inline-block;
+      width: 16px; height: 16px;
+      border: 2px solid #fff;
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: spin .6s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Page tabs in header ────────────────── */
+    .page-tabs {
+      display: flex;
+      align-self: stretch;
+      margin-left: 1.75rem;
+    }
+    .page-tab {
+      display: flex;
+      align-items: center;
+      gap: .35rem;
+      padding: 0 .9rem;
+      font-size: .85rem;
+      font-weight: 500;
+      color: rgba(255,255,255,.6);
+      text-decoration: none;
+      border-bottom: 2.5px solid transparent;
+      transition: color .15s, border-color .15s;
+      white-space: nowrap;
+    }
+    .page-tab.active {
+      color: #fff;
+      border-bottom-color: #fff;
+    }
+    .page-tab:hover:not(.active) { color: rgba(255,255,255,.88); }
+    .page-tab svg { opacity: .8; }
+    .page-tab.active svg { opacity: 1; }
+
+    @media (max-width: 640px) {
+      .container { padding: 0 0.75rem; }
+      .card { padding: 1rem; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <svg width="28" height="28" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+    <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+  </svg>
+  <h1>Data Validation Service</h1>
+  <nav class="page-tabs">
+    <a href="/" class="page-tab active">
+      <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      Data Validation
+    </a>
+    <a href="/sap-rules" class="page-tab">
+      <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/></svg>
+      SAP Rules
+    </a>
+    <a href="/data-profiling" class="page-tab">
+      <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+      Data Profiling
+    </a>
+  </nav>
+</header>
+
+<div class="container">
+
+  <!-- ════════════════  UPLOAD  ════════════════ -->
+  <section class="card" id="upload-section">
+    <h2>
+      <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5-5m0 0l5 5m-5-5v12"/></svg>
+      Upload Files
+    </h2>
+    <div class="drop-zone" id="drop-zone">
+      <p><strong>Drag &amp; drop</strong> Excel files here, or <u>click to browse</u></p>
+      <p style="font-size:.8rem;margin-top:.3rem;">Accepted: .xlsx, .xls &middot; Max 200 MB each</p>
+      <input type="file" id="file-input" multiple accept=".xlsx,.xls" />
+    </div>
+  </section>
+
+  <!-- ════════════════  FILE LIST  ════════════════ -->
+  <section class="card" id="files-section">
+    <h2>
+      <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+      Uploaded Files
+    </h2>
+    <div id="files-empty" style="color:var(--muted);font-size:.875rem;">No files uploaded yet.</div>
+    <table class="file-table" id="files-table" style="display:none;">
+      <thead>
+        <tr>
+          <th>Select</th>
+          <th>Filename</th>
+          <th>Sheets</th>
+          <th>Size</th>
+          <th>Uploaded</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <!-- ════════════════  QUERY  ════════════════ -->
+  <section class="card" id="query-section">
+    <h2>
+      <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+      Compare &amp; Query
+    </h2>
+    <div class="form-group">
+      <label for="question">Question</label>
+      <textarea id="question" placeholder="e.g. Compare preload and postload data for all sheets"></textarea>
+    </div>
+    <div class="form-group">
+      <label class="checkbox-label">
+        <input type="checkbox" id="summary-flag" />
+        Include summary statistics
+      </label>
+    </div>
+    <button class="btn btn-primary" id="run-query-btn" disabled>
+      Run Comparison
+    </button>
+    <span id="query-spinner" style="display:none;margin-left:.75rem;">
+      <span class="spinner" style="border-color:var(--primary);border-top-color:transparent;"></span>
+      Processing&hellip;
+    </span>
+    <div class="run-status" id="run-status"></div>
+  </section>
+
+  <!-- ════════════════  RECENT RUNS  ════════════════ -->
+  <section class="card" id="runs-section" style="display:none;">
+    <h2>
+      <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+      Recent Runs
+      <span style="font-size:.75rem;font-weight:400;color:var(--muted);margin-left:.5rem">Comparisons keep running on the server when you switch tabs</span>
+    </h2>
+    <div class="runs-list" id="runs-list"></div>
+  </section>
+
+  <!-- ════════════════  RESULTS  ════════════════ -->
+  <section class="card results-panel" id="results-section">
+    <h2>
+      <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+      Results
+      <span class="badge badge-success" id="results-badge" style="display:none;"></span>
+    </h2>
+
+    <div class="stats-grid" id="stats-grid"></div>
+
+    <div class="tab-bar" id="sheet-tabs"></div>
+    <div id="sheet-content" style="max-height:420px;overflow:auto;"></div>
+
+    <!-- Pagination controls -->
+    <div class="pagination" id="pagination" style="display:none;">
+      <button class="btn btn-primary" id="page-first" title="First page">&laquo;</button>
+      <button class="btn btn-primary" id="page-prev" title="Previous page">&lsaquo; Prev</button>
+      <span class="page-info" id="page-info">Page 1 of 1</span>
+      <button class="btn btn-primary" id="page-next" title="Next page">Next &rsaquo;</button>
+      <button class="btn btn-primary" id="page-last" title="Last page">&raquo;</button>
+      <select class="page-size-select" id="page-size-select" title="Rows per page">
+        <option value="25">25 / page</option>
+        <option value="50" selected>50 / page</option>
+        <option value="100">100 / page</option>
+        <option value="200">200 / page</option>
+      </select>
+    </div>
+
+    <a class="download-link" id="download-link" style="display:none;" target="_blank">
+      <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V3"/></svg>
+      Download Excel Report
+    </a>
+  </section>
+</div>
+
+<!-- Toast container -->
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  const API = "";  // same-origin
+
+  /* ── helpers ──────────────────────────────────── */
+  function $(sel) { return document.querySelector(sel); }
+  function $$(sel) { return document.querySelectorAll(sel); }
+  function esc(s) {
+    const d = document.createElement("div");
+    d.textContent = s;
+    return d.innerHTML;
+  }
+
+  function toast(msg, type) {
+    const el = $("#toast");
+    el.textContent = msg;
+    el.className = "toast " + type + " show";
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("show"), 3500);
+  }
+
+  function fmtBytes(b) {
+    if (b < 1024) return b + " B";
+    if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
+    return (b / 1048576).toFixed(1) + " MB";
+  }
+
+  function fmtDate(iso) {
+    const d = new Date(iso);
+    return d.toLocaleDateString() + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  /* ── state ────────────────────────────────────── */
+  let uploadedFiles = [];          // FileMetadata[]
+  let selectedIds   = new Set();   // file_ids chosen for comparison
+  let currentResultId = null;      // result_id for pagination
+  let currentPage     = 1;
+  let currentPageSize = 50;
+  let currentData     = null;      // last full response
+  let activeSheet     = null;      // currently viewed sheet name  let currentJobId    = null;      // background job shown in the results panel
+  let pollTimer       = null;
+
+  // Persisted across tab switches / reloads
+  const STORE_KEY = "dvState";
+  function loadState() {
+    try { return JSON.parse(localStorage.getItem(STORE_KEY) || "{}"); } catch (_) { return {}; }
+  }
+  function saveState(patch) {
+    localStorage.setItem(STORE_KEY, JSON.stringify(Object.assign(loadState(), patch)));
+  }
+  const saved = loadState();
+  if (saved.question) $("#question").value = saved.question;
+  if (saved.summary) $("#summary-flag").checked = true;
+  (saved.selectedIds || []).forEach(id => selectedIds.add(id));
+  if (saved.pageSize) { currentPageSize = saved.pageSize; $("#page-size-select").value = String(saved.pageSize); }
+  $("#question").addEventListener("input", e => saveState({ question: e.target.value }));
+  $("#summary-flag").addEventListener("change", e => saveState({ summary: e.target.checked }));
+  /* ── Upload ───────────────────────────────────── */
+  const dropZone  = $("#drop-zone");
+  const fileInput = $("#file-input");
+
+  dropZone.addEventListener("click", () => fileInput.click());
+  dropZone.addEventListener("dragover",  e => { e.preventDefault(); dropZone.classList.add("drag-over"); });
+  dropZone.addEventListener("dragleave", () => dropZone.classList.remove("drag-over"));
+  dropZone.addEventListener("drop", e => {
+    e.preventDefault();
+    dropZone.classList.remove("drag-over");
+    handleFiles(e.dataTransfer.files);
+  });
+  fileInput.addEventListener("change", () => handleFiles(fileInput.files));
+
+  async function handleFiles(fileList) {
+    if (!fileList.length) return;
+    const fd = new FormData();
+    for (const f of fileList) fd.append("files", f);
+
+    try {
+      const res = await fetch(API + "/files/upload", { method: "POST", body: fd });
+      if (!res.ok) { const e = await res.json(); throw new Error(e.detail || res.statusText); }
+      const json = await res.json();
+      toast("File(s) uploaded successfully", "success");
+      loadFiles();
+    } catch (err) {
+      toast("Upload failed: " + err.message, "error");
+    }
+  }
+
+  /* ── File list ────────────────────────────────── */
+  async function loadFiles() {
+    try {
+      const res  = await fetch(API + "/files/");
+      const json = await res.json();
+      uploadedFiles = json.data || [];
+      // Drop remembered selections for files that were deleted
+      const existing = new Set(uploadedFiles.map(f => f.file_id));
+      [...selectedIds].forEach(id => { if (!existing.has(id)) selectedIds.delete(id); });
+      saveState({ selectedIds: [...selectedIds] });
+      renderFiles();
+    } catch (err) {
+      toast("Could not load files", "error");
+    }
+  }
+
+  function renderFiles() {
+    const tbody = $("#files-table tbody");
+    const empty = $("#files-empty");
+
+    if (!uploadedFiles.length) {
+      $("#files-table").style.display = "none";
+      empty.style.display = "block";
+      return;
+    }
+    empty.style.display = "none";
+    $("#files-table").style.display = "table";
+
+    tbody.innerHTML = uploadedFiles.map(f => `
+      <tr>
+        <td><input type="checkbox" class="file-check" data-id="${esc(f.file_id)}" ${selectedIds.has(f.file_id) ? "checked" : ""} /></td>
+        <td>${esc(f.original_filename)}</td>
+        <td>${esc(f.sheet_names.join(", "))}</td>
+        <td>${fmtBytes(f.file_size_bytes)}</td>
+        <td>${fmtDate(f.uploaded_at)}</td>
+        <td><button class="btn btn-danger" style="padding:.3rem .6rem;font-size:.75rem;" data-delete="${esc(f.file_id)}">Delete</button></td>
+      </tr>
+    `).join("");
+
+    // checkboxes
+    $$(".file-check").forEach(cb => cb.addEventListener("change", () => {
+      if (cb.checked) selectedIds.add(cb.dataset.id);
+      else selectedIds.delete(cb.dataset.id);
+      saveState({ selectedIds: [...selectedIds] });
+      updateQueryBtn();
+    }));
+
+    // delete buttons
+    $$("[data-delete]").forEach(btn => btn.addEventListener("click", async () => {
+      if (!confirm("Delete this file?")) return;
+      try {
+        const res = await fetch(API + "/files/" + encodeURIComponent(btn.dataset.delete), { method: "DELETE" });
+        if (!res.ok) throw new Error("Delete failed");
+        selectedIds.delete(btn.dataset.delete);
+        toast("File deleted", "success");
+        loadFiles();
+      } catch (err) { toast(err.message, "error"); }
+    }));
+
+    updateQueryBtn();
+  }
+
+  function updateQueryBtn() {
+    $("#run-query-btn").disabled = selectedIds.size !== 2;
+  }
+
+  /* ── Query ────────────────────────────────────── */
+  $("#run-query-btn").addEventListener("click", runQuery);
+
+  async function runQuery() {
+    const question = $("#question").value.trim();
+    if (!question) { toast("Enter a question first", "error"); return; }
+
+    const btn = $("#run-query-btn");
+    btn.disabled = true;
+    try {
+      const res = await fetch(API + "/query/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: question,
+          file_ids: [...selectedIds],
+          summary: $("#summary-flag").checked,
+          page_size: currentPageSize,
+        }),
+      });
+      const job = await res.json();
+      if (!res.ok) throw new Error(job.detail || job.message || res.statusText);
+      toast("Comparison started — you can switch tabs, it keeps running", "success");
+      watchJob(job.job_id);
+      loadRuns();
+    } catch (err) {
+      toast("Could not start comparison: " + err.message, "error");
+    } finally {
+      updateQueryBtn();
+    }
+  }
+
+  function setRunStatus(html) {
+    const el = $("#run-status");
+    el.innerHTML = html || "";
+    el.style.display = html ? "flex" : "none";
+  }
+
+  function watchJob(jobId, opts = {}) {
+    clearTimeout(pollTimer);
+    currentJobId = jobId;
+    saveState({ jobId, ...(opts.keepView ? {} : { page: 1, sheet: null }) });
+    pollJob(opts.keepView);
+  }
+
+  async function pollJob(keepView) {
+    const jobId = currentJobId;
+    if (!jobId) return;
+    let job;
+    try {
+      const res = await fetch(API + "/query/jobs/" + encodeURIComponent(jobId));
+      if (res.status === 404) { saveState({ jobId: null }); setRunStatus(""); return; }
+      job = await res.json();
+    } catch (_) {
+      pollTimer = setTimeout(() => pollJob(keepView), 4000);  // server briefly unreachable
+      return;
+    }
+    if (jobId !== currentJobId) return;  // user opened another run meanwhile
+
+    if (job.status === "queued" || job.status === "running") {
+      const since = job.started_at ? Math.round((Date.now() - new Date(job.started_at)) / 1000) : 0;
+      setRunStatus(`<span class="spinner" style="border-color:var(--primary);border-top-color:transparent;"></span>
+        ${job.status === "queued" ? "Queued" : "Running"} in background${since ? ` — ${since}s` : ""}: <em>${esc(job.question)}</em>`);
+      pollTimer = setTimeout(() => pollJob(keepView), 2000);
+      return;
+    }
+
+    setRunStatus("");
+    loadRuns();
+    if (job.status === "succeeded") {
+      showJobResult(job, keepView);
+    } else {
+      setRunStatus(`<span class="badge badge-danger">Failed</span> ${esc(job.error_message || "Comparison failed")}`);
+    }
+  }
+
+  function showJobResult(job, keepView) {
+    const data = job.result;
+    currentResultId = data.result_id;
+    currentData = data;
+    currentPage = 1;
+    const st = loadState();
+    renderResults(data, keepView ? st.sheet : null, !keepView);
+    if (keepView && st.page > 1 && currentResultId) fetchPage(st.page);
+    renderRunsActive();
+  }
+
+  // Recent runs
+  let runs = [];
+  const STATUS_BADGE = {
+    queued: "badge-info", running: "badge-info", succeeded: "badge-success", failed: "badge-danger",
+  };
+
+  async function loadRuns() {
+    try {
+      const res = await fetch(API + "/query/jobs?limit=20");
+      runs = (await res.json()).data || [];
+    } catch (_) { runs = []; }
+    $("#runs-section").style.display = runs.length ? "block" : "none";
+    renderRunsActive();
+  }
+
+  function renderRunsActive() {
+    $("#runs-list").innerHTML = runs.map(r => `
+      <div class="run-item ${r.job_id === currentJobId ? "active" : ""}" data-run="${esc(r.job_id)}" title="Open this run">
+        <span class="badge ${STATUS_BADGE[r.status] || "badge-info"}">${esc(r.status)}</span>
+        <div class="run-main">
+          <div class="run-q">${esc(r.question)}</div>
+          <div class="run-meta">${esc((r.file_names || []).join("  vs  "))} · ${fmtDate(r.created_at)}${r.duration_seconds != null ? ` · ${r.duration_seconds}s` : ""}${r.status === "succeeded" ? ` · ${r.total_records} records` : ""}</div>
+        </div>
+        ${r.status === "queued" || r.status === "running" ? "" : `<button class="run-del" data-del-run="${esc(r.job_id)}" title="Remove from history">&#10005;</button>`}
+      </div>`).join("");
+    $$("[data-run]").forEach(el => el.addEventListener("click", () => watchJob(el.dataset.run)));
+    $$("[data-del-run]").forEach(el => el.addEventListener("click", async e => {
+      e.stopPropagation();
+      try {
+        const res = await fetch(API + "/query/jobs/" + encodeURIComponent(el.dataset.delRun), { method: "DELETE" });
+        if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+        if (el.dataset.delRun === currentJobId) { currentJobId = null; saveState({ jobId: null }); }
+        loadRuns();
+      } catch (err) { toast(err.message, "error"); }
+    }));
+  }
+
+  /* ── Results ──────────────────────────────────── */
+  function renderResults(data, preferredSheet = null, scroll = true) {
+    const panel = $("#results-section");
+    panel.classList.add("visible");
+
+    // badge
+    const badge = $("#results-badge");
+    badge.style.display = "inline";
+    badge.textContent = data.truncated ? "Truncated" : "Complete";
+    badge.className = "badge " + (data.truncated ? "badge-warn" : "badge-success");
+
+    // overall stats
+    const grid = $("#stats-grid");
+    const durationHtml = data.duration_seconds != null
+      ? `<div class="stat-card"><div class="value">${data.duration_seconds}s</div><div class="label">Duration</div></div>`
+      : "";
+    grid.innerHTML = `
+      <div class="stat-card"><div class="value">${data.total_records}</div><div class="label">Total Records</div></div>
+      ${durationHtml}
+    `;
+
+    // Build per-sheet stats + tabs
+    const sheetNames = Object.keys(data.sheets);
+    if (!sheetNames.length) {
+      $("#sheet-tabs").innerHTML = "";
+      $("#sheet-content").innerHTML = "<p style='color:var(--muted)'>No differences found.</p>";
+      return;
+    }
+
+    // aggregate stats from first sheet for quick overview
+    let totalMatched = 0, totalMismatched = 0, totalAdded = 0, totalDeleted = 0;
+    sheetNames.forEach(sn => {
+      const s = data.sheets[sn].stats;
+      totalMatched    += s.matched;
+      totalMismatched += s.mismatched;
+      totalAdded      += s.added;
+      totalDeleted    += s.deleted;
+    });
+    grid.innerHTML += `
+      <div class="stat-card"><div class="value">${totalMatched}</div><div class="label">Matched</div></div>
+      <div class="stat-card"><div class="value" style="color:var(--danger)">${totalMismatched}</div><div class="label">Mismatched</div></div>
+      <div class="stat-card"><div class="value">${totalAdded}</div><div class="label">Added</div></div>
+      <div class="stat-card"><div class="value">${totalDeleted}</div><div class="label">Deleted</div></div>
+    `;
+
+    // tabs
+    const startSheet = sheetNames.includes(preferredSheet) ? preferredSheet : sheetNames[0];
+    const tabBar = $("#sheet-tabs");
+    tabBar.innerHTML = sheetNames.map(sn =>
+      `<button class="tab-btn${sn === startSheet ? " active" : ""}" data-sheet="${esc(sn)}">${esc(sn)}</button>`
+    ).join("");
+
+    tabBar.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        tabBar.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeSheet = btn.dataset.sheet;
+        saveState({ sheet: activeSheet });
+        const src = currentData && currentData.sheets[activeSheet] ? currentData : data;
+        showSheet(src.sheets[activeSheet]);
+      });
+    });
+
+    activeSheet = startSheet;
+    showSheet(data.sheets[startSheet]);
+
+    // pagination
+    const pg = data.pagination;
+    const pgEl = $("#pagination");
+    if (pg && pg.total_pages > 1) {
+      pgEl.style.display = "flex";
+      updatePaginationUI(pg);
+    } else {
+      pgEl.style.display = "none";
+    }
+
+    // download link
+    const dl = $("#download-link");
+    if (data.output_file) {
+      dl.href = API + "/" + data.output_file;
+      dl.style.display = "inline-flex";
+    } else {
+      dl.style.display = "none";
+    }
+
+    if (scroll) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function showSheet(sheet) {
+    const el = $("#sheet-content");
+    if (!sheet.records.length) {
+      el.innerHTML = "<p style='color:var(--muted);padding:.5rem 0;'>No records in this sheet.</p>";
+      return;
+    }
+    const cols = Object.keys(sheet.records[0]);
+    el.innerHTML = `<table class="records-table">
+      <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+      <tbody>${sheet.records.map(r =>
+        `<tr>${cols.map(c => `<td>${esc(String(r[c] ?? ""))}</td>`).join("")}</tr>`
+      ).join("")}</tbody>
+    </table>`;
+  }
+
+  /* ── Pagination ───────────────────────────────── */
+  function updatePaginationUI(pg) {
+    $("#page-info").textContent = `Page ${pg.page} of ${pg.total_pages}`;
+    $("#page-prev").disabled  = !pg.has_prev;
+    $("#page-first").disabled = !pg.has_prev;
+    $("#page-next").disabled  = !pg.has_next;
+    $("#page-last").disabled  = !pg.has_next;
+  }
+
+  async function fetchPage(page) {
+    if (!currentResultId) return;
+    try {
+      const url = API + "/query/results/" + encodeURIComponent(currentResultId)
+        + "?page=" + page + "&page_size=" + currentPageSize;
+      const res = await fetch(url);
+      if (!res.ok) { const e = await res.json(); throw new Error(e.detail || res.statusText); }
+      const data = await res.json();
+      currentPage = page;
+      currentData = data;
+      saveState({ page });
+
+      // Re-render the active sheet's records and pagination
+      if (activeSheet && data.sheets[activeSheet]) {
+        showSheet(data.sheets[activeSheet]);
+      } else {
+        const first = Object.keys(data.sheets)[0];
+        if (first) { activeSheet = first; showSheet(data.sheets[first]); }
+      }
+      if (data.pagination) updatePaginationUI(data.pagination);
+    } catch (err) {
+      toast("Failed to load page: " + err.message, "error");
+    }
+  }
+
+  $("#page-prev").addEventListener("click",  () => fetchPage(currentPage - 1));
+  $("#page-next").addEventListener("click",  () => fetchPage(currentPage + 1));
+  $("#page-first").addEventListener("click", () => fetchPage(1));
+  $("#page-last").addEventListener("click",  () => {
+    if (currentData && currentData.pagination) fetchPage(currentData.pagination.total_pages);
+  });
+  $("#page-size-select").addEventListener("change", (e) => {
+    currentPageSize = parseInt(e.target.value, 10);
+    currentPage = 1;
+    saveState({ pageSize: currentPageSize });
+    fetchPage(1);
+  });
+
+  /* ── Init ─────────────────────────────────────── */
+  loadFiles();
+  loadRuns();
+  // Restore the run that was running or being viewed before leaving the tab
+  if (saved.jobId) watchJob(saved.jobId, { keepView: true });
+})();
+</script>
+</body>
+</html>

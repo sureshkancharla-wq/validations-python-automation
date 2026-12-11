@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Data Profiling (EDA)</title>
+  <style>
+    :root {
+      --sap-blue: #0854A0; --sap-blue-dark: #063b75; --sap-blue-pale: #e8f1fb;
+      --success: #107E3E; --success-pale: #e6f4ec;
+      --warning: #DF6E0C; --warning-pale: #fdf1e5;
+      --danger: #B00020; --danger-pale: #fbe8eb;
+      --bg: #F5F6F7; --surface: #fff; --border: #D1D5DB; --border-light: #E9ECEF;
+      --text: #1D2D3E; --text-muted: #556B82;
+      --radius: 8px; --radius-lg: 12px;
+      --shadow: 0 1px 4px rgba(0,0,0,.08), 0 2px 12px rgba(0,0,0,.06);
+      --font: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --mono: 'Cascadia Code', 'Consolas', monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--font); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+
+    /* Navbar */
+    #navbar {
+      height: 56px; background: var(--sap-blue); color: #fff;
+      display: flex; align-items: center; gap: 1rem; padding: 0 1rem;
+      box-shadow: 0 2px 8px rgba(0,0,0,.2); position: sticky; top: 0; z-index: 50;
+    }
+    .nav-brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; white-space: nowrap; }
+    .nav-divider { width: 1px; height: 24px; background: rgba(255,255,255,.2); }
+    .nav-page-tabs { display: flex; align-self: stretch; }
+    .nav-page-tab {
+      display: flex; align-items: center; gap: .32rem; padding: 0 .85rem;
+      font-size: .82rem; font-weight: 500; color: rgba(255,255,255,.55); text-decoration: none;
+      border-bottom: 2.5px solid transparent; white-space: nowrap;
+    }
+    .nav-page-tab.active { color: #fff; border-bottom-color: #fff; }
+    .nav-page-tab:hover:not(.active) { color: rgba(255,255,255,.85); }
+
+    main { max-width: 1500px; margin: 0 auto; padding: 1.25rem; display: flex; flex-direction: column; gap: 1rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+    .card-head { display: flex; align-items: center; gap: .5rem; padding: .8rem 1rem; border-bottom: 1px solid var(--border-light); }
+    .card-head h3 { font-size: .95rem; font-weight: 700; }
+    .card-body { padding: 1rem; }
+    .muted { color: var(--text-muted); font-size: .8rem; }
+
+    /* Upload */
+    .drop {
+      border: 2px dashed var(--border); border-radius: var(--radius-lg); padding: 1.6rem;
+      text-align: center; color: var(--text-muted); cursor: pointer; transition: all .2s;
+    }
+    .drop:hover, .drop.over { border-color: var(--sap-blue); background: var(--sap-blue-pale); color: var(--sap-blue); }
+    .drop strong { color: var(--text); }
+    .btn {
+      display: inline-flex; align-items: center; gap: .35rem; border-radius: var(--radius);
+      padding: .45rem 1rem; font-size: .84rem; font-weight: 600; cursor: pointer; border: 1px solid transparent;
+      font-family: var(--font); transition: all .15s;
+    }
+    .btn-primary { background: var(--sap-blue); color: #fff; }
+    .btn-primary:hover { background: var(--sap-blue-dark); }
+    .btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
+    .btn-secondary:hover { border-color: var(--sap-blue); color: var(--sap-blue); }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .spin { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* KPIs */
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .75rem; }
+    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .7rem .9rem; }
+    .kpi .v { font-size: 1.35rem; font-weight: 700; color: var(--sap-blue-dark); }
+    .kpi .l { font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+
+    /* Workspace */
+    .workspace { display: grid; grid-template-columns: 260px 1fr; gap: 1rem; align-items: start; }
+    .sheet-list { display: flex; flex-direction: column; max-height: 70vh; overflow-y: auto; }
+    .sheet-item {
+      display: flex; align-items: flex-start; gap: .5rem; padding: .55rem .8rem;
+      border-bottom: 1px solid var(--border-light); cursor: pointer;
+    }
+    .sheet-item:hover { background: #f8fafb; }
+    .sheet-item.active { background: var(--sap-blue-pale); border-left: 3px solid var(--sap-blue); }
+    .sheet-item input { margin-top: .25rem; cursor: pointer; }
+    .sheet-name { font-weight: 600; font-size: .83rem; word-break: break-word; }
+    .sheet-meta { font-size: .7rem; color: var(--text-muted); }
+    .tab-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: .25rem; vertical-align: middle; border: 1px solid rgba(0,0,0,.15); }
+
+    .sheet-flags { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .75rem; }
+    .flag { font-size: .74rem; padding: .2rem .55rem; border-radius: 99px; background: var(--bg); border: 1px solid var(--border-light); }
+    .flag.warn { background: var(--warning-pale); border-color: #f5c99a; color: #8a4508; }
+    .flag.ok { background: var(--success-pale); border-color: #a8d5b9; color: var(--success); }
+
+    .tbl-wrap { overflow: auto; max-height: 62vh; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+    thead th {
+      position: sticky; top: 0; z-index: 1; background: var(--sap-blue); color: #fff;
+      font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+      padding: .5rem .55rem; text-align: left; white-space: nowrap;
+    }
+    tbody td { padding: .45rem .55rem; border-bottom: 1px solid var(--border-light); vertical-align: top; }
+    tbody tr:nth-child(even) td { background: #fafbfc; }
+    .col-name { font-weight: 600; white-space: nowrap; }
+    .mand { color: var(--danger); font-weight: 700; }
+    .type { display: inline-block; font-size: .66rem; font-weight: 700; text-transform: uppercase; padding: .1rem .4rem; border-radius: 4px; background: #eef2f7; color: #374151; white-space: nowrap; }
+    .type.empty { background: var(--danger-pale); color: var(--danger); }
+    .mono { font-family: var(--mono); font-size: .72rem; }
+    .bar { width: 70px; height: 6px; background: var(--border-light); border-radius: 3px; overflow: hidden; margin-top: .2rem; }
+    .bar > span { display: block; height: 100%; background: var(--success); }
+    .bar.mid > span { background: var(--warning); }
+    .bar.high > span { background: var(--danger); }
+    .issues { color: #8a4508; }
+    .checks { margin: 0; padding-left: .9rem; }
+    .checks li { font-family: var(--mono); font-size: .7rem; color: var(--sap-blue-dark); }
+    .values { max-width: 260px; }
+
+    /* Prompt panel */
+    .prompt-grid { display: grid; grid-template-columns: 1fr 260px; gap: 1rem; }
+    #prompt-text {
+      width: 100%; min-height: 260px; resize: vertical; padding: .7rem .8rem;
+      font-family: var(--mono); font-size: .74rem; line-height: 1.5;
+      border: 1px solid var(--border); border-radius: var(--radius); outline: none;
+    }
+    #prompt-text:focus { border-color: var(--sap-blue); box-shadow: 0 0 0 3px var(--sap-blue-pale); }
+    .counter { font-size: .74rem; color: var(--text-muted); margin-top: .3rem; }
+    .counter.over { color: var(--danger); font-weight: 600; }
+    .side-form { display: flex; flex-direction: column; gap: .6rem; }
+    .side-form label { font-size: .78rem; font-weight: 600; }
+    select { padding: .45rem .6rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: .84rem; font-family: var(--font); }
+
+    #toast { position: fixed; bottom: 1.25rem; right: 1.25rem; display: flex; flex-direction: column; gap: .5rem; z-index: 999; }
+    .toast { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--sap-blue); border-radius: var(--radius); padding: .65rem .9rem; font-size: .82rem; box-shadow: var(--shadow); }
+    .toast.error { border-left-color: var(--danger); }
+    .toast.success { border-left-color: var(--success); }
+    .hide { display: none !important; }
+
+    /* History */
+    .top-grid { display: grid; grid-template-columns: 1fr 420px; gap: 1rem; align-items: stretch; }
+    .history-list { max-height: 260px; overflow-y: auto; }
+    .hist-item {
+      display: flex; align-items: center; gap: .6rem; padding: .55rem 1rem;
+      border-bottom: 1px solid var(--border-light); cursor: pointer;
+    }
+    .hist-item:hover { background: #f8fafb; }
+    .hist-item.active { background: var(--sap-blue-pale); border-left: 3px solid var(--sap-blue); }
+    .hist-main { flex: 1; min-width: 0; }
+    .hist-name { font-weight: 600; font-size: .82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hist-meta { font-size: .7rem; color: var(--text-muted); }
+    .hist-tag { font-size: .62rem; font-weight: 700; text-transform: uppercase; padding: .08rem .35rem; border-radius: 4px; background: #e0f2fe; color: #0369a1; margin-left: .3rem; }
+    .hist-del {
+      flex-shrink: 0; background: none; border: 1px solid transparent; border-radius: 5px;
+      color: var(--text-muted); cursor: pointer; padding: .15rem .35rem; font-size: .8rem;
+    }
+    .hist-del:hover { border-color: var(--danger); color: var(--danger); }
+    .project-chip { font-size: .72rem; font-weight: 600; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.25); border-radius: 20px; padding: .2rem .65rem; }
+    @media (max-width: 1000px) { .top-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 1000px) { .workspace, .prompt-grid { grid-template-columns: 1fr; } }
+
+    /* Normalization report */
+    .sev { display: inline-block; font-size: .64rem; font-weight: 700; text-transform: uppercase; padding: .12rem .45rem; border-radius: 4px; white-space: nowrap; }
+    .sev.high { background: var(--danger-pale); color: var(--danger); }
+    .sev.medium { background: var(--warning-pale); color: #8a4508; }
+    .sev.low { background: var(--sap-blue-pale); color: var(--sap-blue); }
+    .q-chips { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
+    .q-chip { border: 1px solid var(--border); background: var(--surface); border-radius: 99px; padding: .3rem .75rem; font-size: .78rem; cursor: pointer; font-family: var(--font); }
+    .q-chip.active { border-color: var(--sap-blue); background: var(--sap-blue-pale); color: var(--sap-blue); font-weight: 600; }
+    .q-chip b { margin-left: .25rem; }
+    .q-filters { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
+    .q-filters input { flex: 1; min-width: 180px; padding: .45rem .6rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: .84rem; }
+    .ex { font-family: var(--mono); font-size: .7rem; white-space: pre-wrap; }
+    .ex .rn { color: var(--text-muted); }
+    .fix { color: var(--success); font-size: .75rem; }
+    .find-badge { display: inline-block; margin-left: .3rem; font-size: .62rem; font-weight: 700; background: var(--warning-pale); color: #8a4508; border-radius: 99px; padding: 0 .4rem; }
+  </style>
+</head>
+<body>
+<div id="toast"></div>
+
+<nav id="navbar">
+  <div class="nav-brand">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+    Data Profiling
+  </div>
+  <div class="nav-divider"></div>
+  <nav class="nav-page-tabs">
+    <a href="/" class="nav-page-tab">Data Validation</a>
+    <a href="/sap-rules" class="nav-page-tab">SAP Rules</a>
+    <a href="/data-profiling" class="nav-page-tab active">Data Profiling</a>
+    <a href="/validate" class="nav-page-tab">Run Validation</a>
+  </nav>
+  <div class="nav-divider"></div>
+  <span class="project-chip" id="project-chip" title="Active project (switch it on the SAP Rules page)">Project: …</span>
+</nav>
+
+<main>
+  <div class="top-grid">
+  <!-- Upload -->
+  <section class="card">
+    <div class="card-head">
+      <h3>Profile an Excel / CSV file</h3>
+      <span class="muted">&nbsp;— computed locally with pandas. No data is sent to any AI model.</span>
+    </div>
+    <div class="card-body">
+      <div class="drop" id="drop" onclick="document.getElementById('file').click()">
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <p style="margin-top:.4rem"><strong id="drop-label">Drop a file here or click to browse</strong></p>
+        <p class="muted">.xlsx, .xls, .csv — every sheet and column is profiled</p>
+      </div>
+      <input type="file" id="file" accept=".xlsx,.xls,.csv" class="hide" />
+      <div style="margin-top:.75rem;display:flex;gap:.5rem;align-items:center">
+        <button class="btn btn-primary" id="run-btn" onclick="runProfile()" disabled>Run Profiling</button>
+        <span class="muted" id="run-status"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- History -->
+  <section class="card">
+    <div class="card-head">
+      <h3>History</h3>
+      <span class="muted" id="history-count"></span>
+    </div>
+    <div class="history-list" id="history-list"><div class="muted" style="padding:1rem">Loading…</div></div>
+  </section>
+  </div>
+
+  <section id="results" class="hide" style="display:flex;flex-direction:column;gap:1rem">
+    <div class="kpis" id="kpis"></div>
+
+    <div class="workspace">
+      <section class="card">
+        <div class="card-head">
+          <h3>Sheets</h3>
+          <a href="#" class="muted" style="margin-left:auto" onclick="event.preventDefault();toggleAllSheets()">Select / clear all</a>
+        </div>
+        <div class="muted" style="padding:.45rem .8rem 0">Checked sheets are included in the prompt context.</div>
+        <div class="sheet-list" id="sheet-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h3 id="sheet-title">Columns</h3></div>
+        <div class="card-body">
+          <div class="sheet-flags" id="sheet-flags"></div>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr>
+                <th>Column</th><th>Type</th><th>Nulls</th><th>Distinct</th><th>Length</th>
+                <th>Dominant Pattern</th><th>Range / Values</th><th>Issues</th><th>Candidate Checks</th>
+              </tr></thead>
+              <tbody id="col-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Normalization & anomaly report -->
+    <section class="card" id="quality-card">
+      <div class="card-head">
+        <h3>Normalization &amp; Anomaly Report</h3>
+        <span class="muted" id="q-subtitle"></span>
+        <button class="btn btn-secondary" style="margin-left:auto" id="q-download" onclick="downloadReport()">&#8681; Download Excel Report</button>
+      </div>
+      <div class="card-body">
+        <div class="q-chips" id="q-chips"></div>
+        <div class="q-filters">
+          <select id="q-sheet" onchange="renderQuality()"></select>
+          <select id="q-category" onchange="renderQuality()"></select>
+          <input type="text" id="q-search" placeholder="Search column, issue or value…" oninput="renderQuality()" />
+        </div>
+        <div class="tbl-wrap" style="max-height:55vh">
+          <table>
+            <thead><tr>
+              <th>Severity</th><th>Sheet</th><th>Column</th><th>Category</th><th>Issue</th>
+              <th>Affected</th><th>Examples (row: value)</th><th>Suggested Fix</th>
+            </tr></thead>
+            <tbody id="q-body"></tbody>
+          </table>
+        </div>
+        <div class="muted" id="q-empty" style="padding:.8rem 0"></div>
+      </div>
+    </section>
+
+    <!-- Prompt context -->
+    <section class="card">
+      <div class="card-head">
+        <h3>Prompt Context for SAP Rules</h3>
+        <span class="muted">&nbsp;— editable; this text is attached to rule-generation prompts</span>
+      </div>
+      <div class="card-body prompt-grid">
+        <div>
+          <textarea id="prompt-text" oninput="updateCounter()"></textarea>
+          <div class="counter" id="counter"></div>
+        </div>
+        <div class="side-form">
+          <label for="domain">Target SAP domain</label>
+          <select id="domain"><option value="">— Choose later —</option></select>
+          <button class="btn btn-primary" onclick="sendToRules()">Send to SAP Rules &#8594;</button>
+          <button class="btn btn-secondary" onclick="copyPrompt()">Copy to clipboard</button>
+          <button class="btn btn-secondary" onclick="rebuildPrompt()">Reset from selection</button>
+          <p class="muted">The context stays attached in SAP Rules until you remove it, so every generate request uses your real column names, lengths, patterns and value lists.</p>
+        </div>
+      </div>
+    </section>
+  </section>
+</main>
+
+<script>
+'use strict';
+
+const S = { file: null, profile: null, prompt: null, active: null, selected: new Set(), historyId: null, history: [] };
+const PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
+const PQ = 'project_id=' + encodeURIComponent(PROJECT_ID);
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+function toast(msg, type = 'info') {
+  const t = document.createElement('div');
+  t.className = `toast ${type}`; t.textContent = msg;
+  document.getElementById('toast').appendChild(t);
+  setTimeout(() => t.remove(), 3500);
+}
+const fmt = n => Number(n).toLocaleString();
+
+// ── Upload ────────────────────────────────────────────────────────────
+const drop = document.getElementById('drop');
+document.getElementById('file').addEventListener('change', e => { if (e.target.files[0]) stage(e.target.files[0]); e.target.value = ''; });
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) stage(e.dataTransfer.files[0]); });
+
+function stage(file) {
+  if (!/\.(xlsx|xls|csv)$/i.test(file.name)) { toast('Upload an .xlsx, .xls or .csv file.', 'error'); return; }
+  S.file = file;
+  document.getElementById('drop-label').textContent = `📎 ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`;
+  document.getElementById('run-btn').disabled = false;
+}
+
+async function runProfile() {
+  if (!S.file) return;
+  const btn = document.getElementById('run-btn');
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Profiling…';
+  const started = performance.now();
+  try {
+    const fd = new FormData(); fd.append('file', S.file); fd.append('project_id', PROJECT_ID);
+    const r = await fetch('/eda/profile', { method: 'POST', body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || data.message || `HTTP ${r.status}`);
+    showProfile(data);
+    document.getElementById('run-status').textContent = `Done in ${((performance.now() - started) / 1000).toFixed(1)}s — saved to history`;
+    loadHistory();
+  } catch (e) {
+    toast('Profiling failed: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Run Profiling';
+  }
+}
+
+function showProfile(data) {
+  S.profile = data.data; S.prompt = data.prompt; S.historyId = data.history?.profile_id || null;
+  // Pre-exclude sheets flagged out-of-scope in data
+  S.selected = new Set(S.profile.sheets.filter(s => !s.scope_note && s.rows > 0).map(s => s.name));
+  S.active = S.profile.sheets[0]?.name || null;
+  document.getElementById('results').classList.remove('hide');
+  renderKpis(); renderSheets(); renderSheet(); renderQualityFilters(); renderQuality(); rebuildPrompt(); renderHistory();
+}
+
+// ── History ───────────────────────────────────────────────────────────────────
+function attachedProfileId() {
+  try { return JSON.parse(localStorage.getItem('sapEdaContext') || 'null')?.profile_id || null; }
+  catch { return null; }
+}
+
+async function loadHistory() {
+  try {
+    const r = await fetch('/eda/history?' + PQ);
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    S.history = data.data || [];
+  } catch (e) {
+    S.history = [];
+    document.getElementById('history-list').innerHTML = `<div class="muted" style="padding:1rem">Could not load history: ${esc(e.message)}</div>`;
+    return;
+  }
+  renderHistory();
+}
+
+function renderHistory() {
+  const list = document.getElementById('history-list');
+  document.getElementById('history-count').textContent = S.history.length ? ` — ${S.history.length} profile${S.history.length !== 1 ? 's' : ''}` : '';
+  if (!S.history.length) {
+    list.innerHTML = '<div class="muted" style="padding:1rem">No profiles yet. Every file you profile is saved here.</div>';
+    return;
+  }
+  const attached = attachedProfileId();
+  list.innerHTML = S.history.map(h => `
+    <div class="hist-item ${h.profile_id === S.historyId ? 'active' : ''}" onclick="openHistory('${esc(h.profile_id)}')" title="Open this profile">
+      <div class="hist-main">
+        <div class="hist-name">${esc(h.filename)}${h.profile_id === attached ? '<span class="hist-tag">in SAP Rules</span>' : ''}</div>
+        <div class="hist-meta">${new Date(h.created_at).toLocaleString()} · ${h.sheet_count} sheet${h.sheet_count !== 1 ? 's' : ''} · ${fmt(h.total_rows)} rows · ${fmt(h.total_columns)} cols</div>
+      </div>
+      <button class="hist-del" onclick="event.stopPropagation();deleteHistory('${esc(h.profile_id)}')" title="Delete from history">&#128465;</button>
+    </div>`).join('');
+}
+
+async function openHistory(id) {
+  try {
+    const r = await fetch(`/eda/history/${encodeURIComponent(id)}?${PQ}`);
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    showProfile(data);
+    document.getElementById('run-status').textContent = `Opened from history (${new Date(data.history.created_at).toLocaleString()})`;
+    document.getElementById('results').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) {
+    toast('Could not open profile: ' + e.message, 'error');
+  }
+}
+
+async function deleteHistory(id) {
+  const item = S.history.find(h => h.profile_id === id);
+  if (!confirm(`Delete "${item?.filename || 'this profile'}" from history?`)) return;
+  try {
+    const r = await fetch(`/eda/history/${encodeURIComponent(id)}?${PQ}`, { method: 'DELETE' });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    if (id === S.historyId) {
+      S.historyId = null;
+      document.getElementById('results').classList.add('hide');
+    }
+    toast('Removed from history.', 'success');
+    loadHistory();
+  } catch (e) {
+    toast('Delete failed: ' + e.message, 'error');
+  }
+}
+
+// ── Rendering ─────────────────────────────────────────────────────────
+function renderKpis() {
+  const p = S.profile;
+  const cols = p.sheets.flatMap(s => s.columns);
+  const kpis = [
+    ['Sheets', p.sheet_count], ['Total Rows', fmt(p.total_rows)], ['Columns', fmt(p.total_columns)],
+    ['Mandatory (*)', cols.filter(c => c.mandatory_marker).length],
+    ['Empty Columns', cols.filter(c => c.type === 'empty').length],
+    ['Columns w/ Issues', cols.filter(c => (c.issues || []).length).length],
+    ['Duplicate Rows', fmt(p.sheets.reduce((a, s) => a + s.duplicate_rows, 0))],
+    ['Normalization Findings', p.quality ? p.quality.summary.findings : '—'],
+    ['High Severity', p.quality ? p.quality.summary.by_severity.high : '—'],
+    ['Anomalies', p.quality ? (p.quality.summary.by_category['Anomaly'] || 0) : '—'],
+  ];
+  document.getElementById('kpis').innerHTML = kpis.map(([l, v]) => `<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
+}
+
+const TAB_COLORS = { red: '#e53935', 'dark red': '#8b0000', green: '#43a047', blue: '#1e88e5', orange: '#fb8c00', yellow: '#fdd835', 'yellow/gold': '#fbc02d', purple: '#8e24aa', grey: '#9e9e9e', 'light blue': '#90caf9', 'light green': '#a5d6a7' };
+
+function renderSheets() {
+  document.getElementById('sheet-list').innerHTML = S.profile.sheets.map((s, i) => {
+    const color = TAB_COLORS[s.tab_color] || (s.tab_color?.startsWith('#') ? s.tab_color : '');
+    return `
+      <div class="sheet-item ${s.name === S.active ? 'active' : ''}" onclick="selectSheet(${i})">
+        <input type="checkbox" ${S.selected.has(s.name) ? 'checked' : ''} onclick="event.stopPropagation();toggleSheet(${i}, this.checked)" />
+        <div>
+          <div class="sheet-name">${color ? `<span class="tab-dot" style="background:${esc(color)}"></span>` : ''}${esc(s.name)}</div>
+          <div class="sheet-meta">${fmt(s.rows)} rows · ${s.column_count} cols${s.finding_count ? `<span class="find-badge" title="Normalization findings">${s.finding_count} issues</span>` : ''}${s.scope_note ? ' · <span style="color:var(--danger)">out of scope?</span>' : ''}</div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function selectSheet(i) { S.active = S.profile.sheets[i].name; renderSheets(); renderSheet(); }
+function toggleSheet(i, on) { const n = S.profile.sheets[i].name; on ? S.selected.add(n) : S.selected.delete(n); rebuildPrompt(); }
+function toggleAllSheets() {
+  const all = S.profile.sheets.every(s => S.selected.has(s.name));
+  S.selected = new Set(all ? [] : S.profile.sheets.map(s => s.name));
+  renderSheets(); rebuildPrompt();
+}
+
+function renderSheet() {
+  const s = S.profile.sheets.find(x => x.name === S.active);
+  if (!s) return;
+  document.getElementById('sheet-title').textContent = `Columns — ${s.name}`;
+  const flags = [];
+  if (s.tab_color) flags.push(`<span class="flag">Tab color: ${esc(s.tab_color)}</span>`);
+  if (s.scope_note) flags.push(`<span class="flag warn">Scope note: ${esc(s.scope_note)}</span>`);
+  if (s.unique_key_candidates.length) flags.push(`<span class="flag ok">Key candidates: ${esc(s.unique_key_candidates.join(', '))}</span>`);
+  flags.push(`<span class="flag ${s.duplicate_rows ? 'warn' : 'ok'}">Duplicate rows: ${fmt(s.duplicate_rows)}</span>`);
+  if (s.empty_columns.length) flags.push(`<span class="flag warn">Empty columns: ${s.empty_columns.length}</span>`);
+  document.getElementById('sheet-flags').innerHTML = flags.join('');
+
+  document.getElementById('col-body').innerHTML = s.columns.map(c => {
+    const np = c.null_pct;
+    const barCls = np > 50 ? 'high' : np > 0 ? 'mid' : '';
+    const len = c.min_len === undefined ? '—' : (c.min_len === c.max_len ? c.min_len : `${c.min_len}–${c.max_len}`);
+    let values = '—';
+    if (c.min !== undefined) values = `<span class="mono">${esc(c.min)} … ${esc(c.max)}</span>`;
+    else if (c.allowed_values && !c.is_unique) values = c.allowed_values.slice(0, 12).map(v => `<span class="mono">${esc(v)}</span>`).join(', ') + (c.allowed_values.length > 12 ? ' …' : '');
+    else if (c.top_values) values = '<span class="muted">e.g. </span>' + c.top_values.slice(0, 3).map(t => `<span class="mono">${esc(String(t.value).slice(0, 30))}</span>`).join(', ');
+    const pattern = c.patterns?.length ? `<span class="mono">${esc(c.patterns[0].pattern)}</span> <span class="muted">${c.patterns[0].pct}%</span>` : '—';
+    return `<tr>
+      <td class="col-name">${esc(c.name)}${c.mandatory_marker ? ' <span class="mand" title="Header marked mandatory">*</span>' : ''}</td>
+      <td><span class="type ${c.type === 'empty' ? 'empty' : ''}">${esc(c.type)}</span></td>
+      <td>${np}%<div class="bar ${barCls}"><span style="width:${Math.max(100 - np, 0)}%"></span></div></td>
+      <td>${fmt(c.distinct)}${c.is_unique ? ' <span class="type" style="background:var(--success-pale);color:var(--success)">unique</span>' : ''}</td>
+      <td>${len}</td>
+      <td>${pattern}</td>
+      <td class="values">${values}</td>
+      <td class="issues">${(c.issues || []).map(esc).join('<br/>') || '—'}</td>
+      <td><ul class="checks">${(c.checks || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></td>
+    </tr>`;
+  }).join('');
+}
+
+// ── Normalization & anomaly report ───────────────────────────────────
+const Q = { severity: 'all' };
+
+function renderQualityFilters() {
+  const q = S.profile.quality;
+  const card = document.getElementById('quality-card');
+  if (!q) {
+    document.getElementById('q-chips').innerHTML = '';
+    document.getElementById('q-body').innerHTML = '';
+    document.getElementById('q-empty').textContent = 'This profile was saved before the normalization report existed — upload the file again to generate it.';
+    document.getElementById('q-download').disabled = true;
+    return;
+  }
+  document.getElementById('q-download').disabled = !S.historyId;
+  Q.severity = 'all';
+  const sheets = [...new Set(q.findings.map(f => f.sheet))];
+  document.getElementById('q-sheet').innerHTML = '<option value="">All sheets</option>' +
+    sheets.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+  document.getElementById('q-category').innerHTML = '<option value="">All categories</option>' +
+    Object.entries(q.summary.by_category).map(([c, n]) => `<option value="${esc(c)}">${esc(c)} (${n})</option>`).join('');
+  document.getElementById('q-search').value = '';
+  card.classList.remove('hide');
+}
+
+function setSeverity(sev) { Q.severity = sev; renderQuality(); }
+
+function renderQuality() {
+  const q = S.profile?.quality;
+  if (!q) return;
+  const s = q.summary;
+  document.getElementById('q-subtitle').textContent =
+    `\u00a0— ${s.findings} findings · ${fmt(s.affected_values)} affected values · ${s.columns_affected} columns`;
+  const chip = (key, label, n) => `<button class="q-chip ${Q.severity === key ? 'active' : ''}" onclick="setSeverity('${key}')">${label}<b>${n}</b></button>`;
+  document.getElementById('q-chips').innerHTML =
+    chip('all', 'All', s.findings) + chip('high', '🔴 High', s.by_severity.high) +
+    chip('medium', '🟠 Medium', s.by_severity.medium) + chip('low', '🔵 Low', s.by_severity.low);
+
+  const sheet = document.getElementById('q-sheet').value;
+  const cat = document.getElementById('q-category').value;
+  const term = document.getElementById('q-search').value.trim().toLowerCase();
+  const rows = q.findings.filter(f =>
+    (Q.severity === 'all' || f.severity === Q.severity) &&
+    (!sheet || f.sheet === sheet) && (!cat || f.category === cat) &&
+    (!term || [f.column, f.issue, f.category, ...f.examples.map(e => e.value)].some(x => String(x).toLowerCase().includes(term))));
+
+  document.getElementById('q-body').innerHTML = rows.map(f => `
+    <tr>
+      <td><span class="sev ${esc(f.severity)}">${esc(f.severity)}</span></td>
+      <td>${esc(f.sheet)}</td>
+      <td class="col-name">${esc(f.column)}</td>
+      <td>${esc(f.category)}</td>
+      <td>${esc(f.issue)}</td>
+      <td style="white-space:nowrap">${fmt(f.count)}${f.pct ? `<div class="muted">${f.pct}%</div>` : ''}</td>
+      <td class="ex">${f.examples.map(e => `${e.row ? `<span class="rn">r${e.row}:</span> ` : ''}"${esc(e.value)}"`).join('\n')}</td>
+      <td class="fix">${esc(f.fix)}</td>
+    </tr>`).join('');
+  document.getElementById('q-empty').textContent = q.findings.length === 0
+    ? '✅ No normalization issues or anomalies found.'
+    : (rows.length === 0 ? 'No findings match the current filters.' : '');
+}
+
+async function downloadReport() {
+  if (!S.historyId) return;
+  const btn = document.getElementById('q-download');
+  btn.disabled = true; btn.textContent = 'Preparing…';
+  try {
+    const r = await fetch(`/eda/history/${encodeURIComponent(S.historyId)}/report?${PQ}`);
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${r.status}`);
+    }
+    const match = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = match ? match[1] : 'Normalization_Report.xlsx';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast('Report downloaded.', 'success');
+  } catch (e) {
+    toast('Download failed: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.innerHTML = '&#8681; Download Excel Report';
+  }
+}
+
+// ── Prompt context ────────────────────────────────────────────────────
+function rebuildPrompt() {
+  if (!S.prompt) return;
+  const blocks = S.profile.sheets.filter(s => S.selected.has(s.name)).map(s => S.prompt.sheets[s.name]);
+  document.getElementById('prompt-text').value = [S.prompt.header, ...blocks].join('\n\n');
+  updateCounter();
+}
+
+function updateCounter() {
+  const len = document.getElementById('prompt-text').value.length;
+  const limit = S.prompt?.char_limit || 24000;
+  const el = document.getElementById('counter');
+  el.textContent = `${fmt(len)} / ${fmt(limit)} characters` + (len > limit ? ' — will be truncated; deselect some sheets' : '');
+  el.classList.toggle('over', len > limit);
+}
+
+async function copyPrompt() {
+  try { await navigator.clipboard.writeText(document.getElementById('prompt-text').value); toast('Copied to clipboard.', 'success'); }
+  catch { toast('Copy failed — select the text and copy manually.', 'error'); }
+}
+
+function sendToRules() {
+  let text = document.getElementById('prompt-text').value.trim();
+  if (!text) { toast('Prompt context is empty — select at least one sheet.', 'error'); return; }
+  const limit = S.prompt?.char_limit || 24000;
+  if (text.length > limit) text = text.slice(0, limit) + '\n… (truncated)';
+  const domain = document.getElementById('domain').value;
+  localStorage.setItem('sapEdaContext', JSON.stringify({
+    profile_id: S.historyId, filename: S.profile.filename, text, domain,
+    sheets: [...S.selected], created: new Date().toISOString(),
+  }));
+  location.href = '/sap-rules' + (domain ? `?domain=${encodeURIComponent(domain)}` : '');
+}
+
+// ── Domains for the "send" target + active project ─────────────────────────────────
+(async () => {
+  loadHistory();
+  try {
+    const projects = (await (await fetch('/rules/projects')).json()).data || [];
+    const p = projects.find(x => x.project_id === PROJECT_ID) || projects[0];
+    document.getElementById('project-chip').textContent = 'Project: ' + (p?.name || '—');
+  } catch (_) {}
+  try {
+    const r = await (await fetch('/rules/domains?' + PQ)).json();
+    const sel = document.getElementById('domain');
+    (r.data || []).forEach(d => { const o = document.createElement('option'); o.value = d.id; o.textContent = d.label; sel.appendChild(o); });
+  } catch (_) {}
+})();
+</script>
+</body>
+</html>

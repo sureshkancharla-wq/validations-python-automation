@@ -1,0 +1,76 @@
+{
+  "bf5ee1d1-6873-47e2-a290-84e4982aaf65": {
+    "file_id": "bf5ee1d1-6873-47e2-a290-84e4982aaf65",
+    "original_filename": "YMCA_W1A_CON_PTP_2301_Material_Master_Local_P_A_Preload_Mock-3.xlsx",
+    "stored_path": "data\\uploads\\bf5ee1d1-6873-47e2-a290-84e4982aaf65_YMCA_W1A_CON_PTP_2301_Material_Master_Local_P_A_Preload_Mock-3.xlsx",
+    "file_size_bytes": 14546027,
+    "sheet_names": [
+      "MARA",
+      "MARM",
+      "MAKT",
+      "MARC",
+      "MARD",
+      "MVKE",
+      "MLAN",
+      "MBEW"
+    ],
+    "row_counts": {
+      "MARA": 19997,
+      "MARM": 19997,
+      "MAKT": 39992,
+      "MARC": 20380,
+      "MARD": 98524,
+      "MVKE": 29287,
+      "MLAN": 19631,
+      "MBEW": 20128
+    },
+    "column_counts": {
+      "MARA": 28,
+      "MARM": 12,
+      "MAKT": 3,
+      "MARC": 42,
+      "MARD": 3,
+      "MVKE": 27,
+      "MLAN": 5,
+      "MBEW": 12
+    },
+    "uploaded_at": "2026-03-16T10:28:42.582609Z"
+  },
+  "ed3ebd59-461c-4d92-a3e7-00bc04315263": {
+    "file_id": "ed3ebd59-461c-4d92-a3e7-00bc04315263",
+    "original_filename": "YMCA_W1A_CON_PTP_2301_Material_Master_Local_P_A_Postload_Mock-3.xlsx",
+    "stored_path": "data\\uploads\\ed3ebd59-461c-4d92-a3e7-00bc04315263_YMCA_W1A_CON_PTP_2301_Material_Master_Local_P_A_Postload_Mock-3.xlsx",
+    "file_size_bytes": 14550058,
+    "sheet_names": [
+      "MARA",
+      "MARM",
+      "MAKT",
+      "MARC",
+      "MARD",
+      "MVKE",
+      "MLAN",
+      "MBEW"
+    ],
+    "row_counts": {
+      "MARA": 19997,
+      "MARM": 19997,
+      "MAKT": 39992,
+      "MARC": 20380,
+      "MARD": 98524,
+      "MVKE": 29287,
+      "MLAN": 19631,
+      "MBEW": 20128
+    },
+    "column_counts": {
+      "MARA": 28,
+      "MARM": 12,
+      "MAKT": 3,
+      "MARC": 42,
+      "MARD": 3,
+      "MVKE": 27,
+      "MLAN": 5,
+      "MBEW": 12
+    },
+    "uploaded_at": "2026-03-16T10:28:45.396695Z"
+  }
+}

@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SAP Rules Validator — Run Validation</title>
+  <style>
+    :root {
+      --vsc-bg:           #1e1e1e;
+      --vsc-sidebar:      #252526;
+      --vsc-sidebar-sel:  #37373d;
+      --vsc-activitybar:  #333333;
+      --vsc-editor:       #1e1e1e;
+      --vsc-tab-active:   #1e1e1e;
+      --vsc-tab-inactive: #2d2d2d;
+      --vsc-tab-border:   #252526;
+      --vsc-border:       #3c3c3c;
+      --vsc-text:         #cccccc;
+      --vsc-text-dim:     #858585;
+      --vsc-accent:       #007acc;
+      --vsc-accent-light: #1b9cfc;
+      --vsc-green:        #4ec9b0;
+      --vsc-yellow:       #dcdcaa;
+      --vsc-orange:       #ce9178;
+      --vsc-red:          #f44747;
+      --vsc-icon-folder:  #dcb67a;
+      --vsc-icon-js:      #f1c731;
+      --vsc-icon-json:    #cbcb41;
+      --vsc-icon-md:      #519aba;
+      --vsc-statusbar:    #007acc;
+      --font-code: 'Cascadia Code', 'Fira Code', Consolas, monospace;
+      --font-ui: 'Segoe UI', system-ui, sans-serif;
+      --sap-blue: #0854A0; --sap-blue-pale: #e8f1fb;
+      --bg: #F5F6F7; --surface: #fff; --border-light: #E9ECEF;
+      --text: #1D2D3E; --text-muted: #556B82; --radius: 8px;
+      --success: #107E3E; --success-pale: #e6f4ec;
+      --warning: #DF6E0C; --danger: #B00020; --danger-pale: #fbe8eb;
+      --header-h: 40px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; }
+    body { font-family: var(--font-ui); background: var(--vsc-bg); color: var(--vsc-text); font-size: 13px; }
+
+    /* ── Top nav ─────────────────────────────────────────────────────── */
+    #app-nav { height: var(--header-h); display: flex; align-items: center; padding: 0 .75rem; background: var(--surface); border-bottom: 1px solid var(--border-light); gap: .6rem; z-index: 200; }
+    .nav-brand { font-weight: 700; font-size: .85rem; display: flex; align-items: center; gap: .4rem; color: var(--sap-blue); }
+    .nav-divider { width: 1px; height: 20px; background: var(--border-light); }
+    .nav-tabs { display: flex; gap: .2rem; }
+    .nav-tab { text-decoration: none; padding: .3rem .6rem; border-radius: 6px; font-size: .75rem; font-weight: 500; color: var(--text-muted); display: flex; align-items: center; gap: .3rem; }
+    .nav-tab:hover { background: var(--bg); color: var(--text); }
+    .nav-tab.active { background: var(--sap-blue-pale); color: var(--sap-blue); font-weight: 600; }
+    .nav-spacer { flex: 1; }
+
+    /* ── VS Code shell ───────────────────────────────────────────────── */
+    #vscode-shell { display: grid; grid-template-columns: 48px 220px 1fr; height: calc(100vh - var(--header-h) - 22px); }
+
+    /* Activity bar */
+    #activity-bar { background: var(--vsc-activitybar); display: flex; flex-direction: column; align-items: center; padding-top: .5rem; gap: .25rem; border-right: 1px solid var(--vsc-border); }
+    .act-btn { width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; border: none; background: none; color: var(--vsc-text-dim); cursor: pointer; border-radius: 4px; position: relative; }
+    .act-btn:hover { color: var(--vsc-text); }
+    .act-btn.active { color: #fff; }
+    .act-btn.active::before { content:''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; background: #fff; border-radius: 1px; }
+    .act-badge { position: absolute; top: 4px; right: 4px; background: var(--vsc-accent); color: #fff; font-size: .55rem; font-weight: 700; padding: 0 .25rem; border-radius: 8px; min-width: 14px; text-align: center; }
+
+    /* Sidebar */
+    #sidebar { background: var(--vsc-sidebar); border-right: 1px solid var(--vsc-border); display: flex; flex-direction: column; overflow: hidden; }
+    .sb-hdr { padding: .5rem .75rem; font-size: .68rem; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--vsc-text-dim); display: flex; align-items: center; justify-content: space-between; }
+    .sb-icon-btn { background: none; border: none; color: var(--vsc-text-dim); cursor: pointer; padding: 2px; display: flex; align-items: center; }
+    .sb-icon-btn:hover { color: var(--vsc-text); }
+
+    /* File tree */
+    .ftree { flex: 1; overflow-y: auto; padding: .25rem 0; }
+    .fitem { display: flex; align-items: center; gap: .35rem; padding: .2rem .5rem .2rem calc(.5rem + var(--d,0)*14px); cursor: pointer; font-size: .78rem; white-space: nowrap; user-select: none; }
+    .fitem:hover { background: var(--vsc-sidebar-sel); }
+    .fitem.active { background: var(--vsc-sidebar-sel); color: #fff; }
+    .fitem.folder { font-weight: 500; }
+    .fi-icon { width: 16px; height: 16px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: .7rem; }
+    .fi-js { color: var(--vsc-icon-js); }
+    .fi-json { color: var(--vsc-icon-json); }
+    .fi-md { color: var(--vsc-icon-md); }
+    .fi-folder { color: var(--vsc-icon-folder); }
+    .fi-log { color: var(--vsc-text-dim); }
+    .fi-chev { width: 14px; text-align: center; font-size: .6rem; color: var(--vsc-text-dim); flex-shrink: 0; }
+
+    /* Controls */
+    .sb-ctrls { padding: .5rem .6rem; border-top: 1px solid var(--vsc-border); display: flex; flex-direction: column; gap: .4rem; }
+    .sb-sel { width: 100%; padding: .35rem .5rem; background: var(--vsc-bg); color: var(--vsc-text); border: 1px solid var(--vsc-border); border-radius: 4px; font-size: .75rem; font-family: var(--font-ui); }
+    .sb-sel:focus { border-color: var(--vsc-accent); outline: none; }
+    .sb-btn { width: 100%; padding: .4rem; border: none; border-radius: 4px; font-size: .73rem; font-weight: 600; cursor: pointer; font-family: var(--font-ui); display: flex; align-items: center; justify-content: center; gap: .3rem; }
+    .sb-btn-p { background: var(--vsc-accent); color: #fff; }
+    .sb-btn-p:hover { background: var(--vsc-accent-light); }
+    .sb-btn-p:disabled { opacity: .4; cursor: not-allowed; }
+    .sb-btn-g { background: var(--success); color: #fff; }
+    .sb-btn-g:hover { background: #0a5d2e; }
+    .sb-btn-g:disabled { opacity: .4; cursor: not-allowed; }
+
+    /* Editor area */
+    #editor-area { display: flex; flex-direction: column; overflow: hidden; background: var(--vsc-editor); position: relative; }
+    .tab-bar { display: flex; align-items: stretch; background: var(--vsc-tab-border); min-height: 35px; overflow-x: auto; flex-shrink: 0; }
+    .tab-bar::-webkit-scrollbar { height: 3px; }
+    .etab { display: flex; align-items: center; gap: .35rem; padding: 0 .75rem; font-size: .76rem; color: var(--vsc-text-dim); cursor: pointer; border-right: 1px solid var(--vsc-border); background: var(--vsc-tab-inactive); white-space: nowrap; position: relative; }
+    .etab:hover { color: var(--vsc-text); }
+    .etab.active { color: #fff; background: var(--vsc-tab-active); border-top: 2px solid var(--vsc-accent); }
+    .etab.active::after { content:''; position: absolute; bottom: 0; left: 0; right: 0; height: 1px; background: var(--vsc-tab-active); }
+    .etab-x { display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 3px; font-size: .65rem; opacity: 0; }
+    .etab:hover .etab-x, .etab.active .etab-x { opacity: .6; }
+    .etab-x:hover { opacity: 1!important; background: rgba(255,255,255,.1); }
+    .breadcrumb { display: flex; align-items: center; gap: .2rem; padding: .2rem .75rem; font-size: .72rem; color: var(--vsc-text-dim); border-bottom: 1px solid var(--vsc-border); min-height: 22px; flex-shrink: 0; }
+    #monaco-wrap { flex: 1; overflow: hidden; }
+    .md-pv { flex: 1; overflow: auto; padding: 1.5rem 2rem; font-family: var(--font-ui); color: var(--vsc-text); line-height: 1.7; display: none; }
+    .md-pv h1 { font-size: 1.5rem; margin-bottom: .5rem; color: #fff; border-bottom: 1px solid var(--vsc-border); padding-bottom: .4rem; }
+    .md-pv h2 { font-size: 1.1rem; margin: 1rem 0 .3rem; color: #e0e0e0; }
+    .md-pv h3 { font-size: .95rem; margin: .8rem 0 .2rem; color: #d0d0d0; }
+    .md-pv code { background: #2d2d2d; padding: .1rem .4rem; border-radius: 3px; font-family: var(--font-code); font-size: .85rem; }
+    .md-pv ul { padding-left: 1.5rem; margin: .3rem 0; }
+
+    /* Drop overlay */
+    .drop-ov { position: absolute; inset: 0; background: rgba(0,122,204,.12); border: 2px dashed var(--vsc-accent); display: none; align-items: center; justify-content: center; z-index: 50; }
+    .drop-ov.vis { display: flex; }
+    .drop-inner { background: var(--vsc-sidebar); padding: 1.5rem 2.5rem; border-radius: 8px; text-align: center; }
+    .drop-inner h3 { font-size: 1rem; margin-bottom: .3rem; }
+    .drop-inner p { font-size: .8rem; color: var(--vsc-text-dim); }
+
+    /* Terminal */
+    #term-panel { height: 220px; background: var(--vsc-bg); border-top: 2px solid var(--vsc-accent); display: none; flex-direction: column; flex-shrink: 0; }
+    .term-tabs { display: flex; align-items: center; background: var(--vsc-sidebar); min-height: 28px; padding: 0 .5rem; gap: .15rem; }
+    .term-t { padding: .2rem .6rem; font-size: .7rem; color: var(--vsc-text-dim); cursor: pointer; border: none; background: none; font-family: var(--font-ui); }
+    .term-t.active { color: #fff; border-bottom: 1px solid #fff; }
+    .term-acts { margin-left: auto; display: flex; gap: .2rem; }
+    .term-body { flex: 1; overflow: auto; padding: .4rem .75rem; font-family: var(--font-code); font-size: .78rem; line-height: 1.6; }
+    .tl { white-space: pre-wrap; word-break: break-all; }
+    .t-info { color: var(--vsc-accent-light); }
+    .t-ok { color: var(--vsc-green); }
+    .t-err { color: var(--vsc-red); }
+    .t-warn { color: var(--vsc-yellow); }
+    .t-dim { color: var(--vsc-text-dim); }
+
+    /* Status bar */
+    #sbar { height: 22px; background: var(--vsc-statusbar); display: flex; align-items: center; padding: 0 .6rem; gap: .75rem; font-size: .68rem; color: rgba(255,255,255,.85); }
+    .si { display: flex; align-items: center; gap: .25rem; }
+
+    /* Toast */
+    .toast { position: fixed; bottom: 2rem; right: 1rem; padding: .5rem 1rem; border-radius: 4px; font-size: .78rem; font-weight: 500; z-index: 9999; animation: fadeIn .2s ease; box-shadow: 0 4px 12px rgba(0,0,0,.4); }
+    .toast-success { background: var(--success); color: #fff; }
+    .toast-error { background: var(--danger); color: #fff; }
+    .toast-info { background: var(--vsc-accent); color: #fff; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } }
+    .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid rgba(255,255,255,.3); border-top-color: #fff; border-radius: 50%; animation: sp .6s linear infinite; }
+    @keyframes sp { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+
+<nav id="app-nav">
+  <div class="nav-brand">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/></svg>
+    SAP Rules Validator
+  </div>
+  <div class="nav-divider"></div>
+  <nav class="nav-tabs">
+    <a href="/" class="nav-tab">Data Validation</a>
+    <a href="/sap-rules" class="nav-tab">SAP Rules</a>
+    <a href="/data-profiling" class="nav-tab">Data Profiling</a>
+    <a href="/validate" class="nav-tab active">Run Validation</a>
+  </nav>
+  <div class="nav-spacer"></div>
+  <div style="display:flex;align-items:center;gap:.35rem;color:var(--success);font-size:.7rem;font-weight:500">
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    Client-Side Only — Data never leaves your browser
+  </div>
+</nav>
+
+<div id="vscode-shell">
+
+  <!-- Activity bar -->
+  <div id="activity-bar">
+    <button class="act-btn active" title="Explorer">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+    </button>
+    <button class="act-btn" title="Load data file" onclick="document.getElementById('data-file-input').click()">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polygon points="5 3 19 12 5 21"/></svg>
+      <span class="act-badge" id="data-badge" style="display:none">✓</span>
+    </button>
+    <button class="act-btn" title="Toggle terminal" onclick="toggleTerm()">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+    </button>
+  </div>
+
+  <!-- Sidebar -->
+  <div id="sidebar">
+    <div class="sb-hdr">
+      EXPLORER
+      <button class="sb-icon-btn" title="Collapse all" onclick="collapseAll()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 12 6 20 14"/></svg>
+      </button>
+    </div>
+    <div class="ftree" id="file-tree">
+      <div style="padding:1.5rem .75rem;text-align:center;color:var(--vsc-text-dim);font-size:.74rem;line-height:1.6">
+        Select a domain and click<br/><strong style="color:var(--vsc-text)">Generate Code</strong><br/>to create the validation project
+      </div>
+    </div>
+    <div class="sb-ctrls">
+      <select id="domain-select" class="sb-sel" onchange="onDomainChange()">
+        <option value="">Select domain...</option>
+      </select>
+      <div style="font-size:.63rem;color:var(--vsc-text-dim)" id="rc-label"></div>
+      <button class="sb-btn sb-btn-p" id="gen-btn" onclick="generateCode()" disabled>
+        ⚡ Generate Code
+      </button>
+      <button class="sb-btn sb-btn-g" id="run-btn" onclick="runValidation()" disabled>
+        ▶ Run on Data
+      </button>
+    </div>
+  </div>
+
+  <!-- Editor area -->
+  <div id="editor-area">
+    <div class="tab-bar" id="tab-bar"></div>
+    <div class="breadcrumb" id="breadcrumb"></div>
+    <div id="monaco-wrap"></div>
+    <div id="md-pv" class="md-pv"></div>
+
+    <div class="drop-ov" id="drop-ov">
+      <div class="drop-inner">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--vsc-accent)" stroke-width="1.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <h3>Drop data file to validate</h3>
+        <p>Excel / CSV — parsed in your browser</p>
+      </div>
+    </div>
+
+    <div id="term-panel">
+      <div class="term-tabs">
+        <span class="term-t active">PROBLEMS</span>
+        <span class="term-t">OUTPUT</span>
+        <div class="term-acts">
+          <button class="sb-icon-btn" onclick="clearTerm()" title="Clear">✕</button>
+          <button class="sb-icon-btn" onclick="toggleTerm()" title="Hide">▲</button>
+        </div>
+      </div>
+      <div class="term-body" id="term-body"></div>
+    </div>
+  </div>
+
+</div>
+
+<div id="sbar">
+  <span class="si" id="sb-branch">⎇ validation-project</span>
+  <span class="si" id="sb-errs" style="display:none">✗ <span id="sb-ec">0</span></span>
+  <span class="si" id="sb-warns" style="display:none">⚠ <span id="sb-wc">0</span></span>
+  <div class="nav-spacer"></div>
+  <span class="si" id="sb-finfo">Ready</span>
+  <span class="si" id="sb-lang">JavaScript</span>
+  <span class="si">UTF-8</span>
+</div>
+
+<input type="file" id="data-file-input" accept=".xlsx,.xls,.csv" style="display:none" onchange="handleDataFile(event)" />
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs/loader.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+<script>
+'use strict';
+
+const S = {
+  files: {},           // path -> content string
+  tabs: [],            // open tab paths
+  active: null,        // current file path
+  rules: [],           // domain rules
+  data: null,          // loaded data { rows, headers, fileName }
+  results: [],         // validation results
+  fopen: {},           // folder -> open bool
+};
+
+let ed = null;           // Monaco editor instance
+let models = {};         // path -> ITextModel
+
+// ── Monaco ─────────────────────────────────────────────────────────────
+require.config({ paths: { vs: 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs' } });
+require(['vs/editor/editor.main'], () => {
+  ed = monaco.editor.create(document.getElementById('monaco-wrap'), {
+    value: getWelcome(),
+    language: 'javascript',
+    theme: 'vs-dark',
+    fontSize: 13.5,
+    fontFamily: "'Cascadia Code','Fira Code',Consolas,monospace",
+    fontLigatures: true,
+    minimap: { enabled: true, scale: 1 },
+    scrollBeyondLastLine: false,
+    automaticLayout: true,
+    tabSize: 2,
+    renderWhitespace: 'selection',
+    padding: { top: 8 },
+    cursorBlinking: 'smooth',
+    smoothScrolling: true,
+    bracketPairColorization: { enabled: true },
+    guides: { bracketPairs: true, indentation: true },
+    readOnly: true,
+  });
+  loadDomains();
+});
+
+function getWelcome() {
+  return [
+    '// ╔═══════════════════════════════════════════════════════════╗',
+    '// ║  SAP Data Validation — Code Runner                       ║',
+    '// ╠═══════════════════════════════════════════════════════════╣',
+    '// ║                                                           ║',
+    '// ║  1. Select a domain from the sidebar                      ║',
+    '// ║  2. Click "Generate Code" to create validation files      ║',
+    '// ║  3. Drop your data file onto the editor area              ║',
+    '// ║  4. Click "Run on Data" to validate locally               ║',
+    '// ║                                                           ║',
+    '// ║  ✓ Code runs 100% in your browser (Web Worker)           ║',
+    '// ║  ✓ Data never leaves your machine                        ║',
+    '// ║  ✓ No server / AI sees your actual data                  ║',
+    '// ║                                                           ║',
+    '// ╚═══════════════════════════════════════════════════════════╝',
+    '',
+  ].join('\n');
+}
+
+// ── Language / icons ───────────────────────────────────────────────────
+function lang(p) { return p.endsWith('.js')?'javascript':p.endsWith('.json')?'json':p.endsWith('.md')?'markdown':p.endsWith('.log')?'plaintext':'plaintext'; }
+function ficon(p) {
+  if (p.endsWith('.js'))   return '<span class="fi-icon fi-js">JS</span>';
+  if (p.endsWith('.json')) return '<span class="fi-icon fi-json">{}</span>';
+  if (p.endsWith('.md'))   return '<span class="fi-icon fi-md">M↓</span>';
+  if (p.endsWith('.log'))  return '<span class="fi-icon fi-log">📋</span>';
+  return '<span class="fi-icon">📄</span>';
+}
+
+// ── File tree ──────────────────────────────────────────────────────────
+function renderTree() {
+  const el = document.getElementById('file-tree');
+  if (!Object.keys(S.files).length) {
+    el.innerHTML = '<div style="padding:1.5rem .75rem;text-align:center;color:var(--vsc-text-dim);font-size:.74rem;line-height:1.6">Select a domain and click<br/><strong style="color:var(--vsc-text)">Generate Code</strong><br/>to create the validation project</div>';
+    return;
+  }
+  const tree = {};
+  Object.keys(S.files).sort().forEach(p => {
+    const pts = p.split('/'); let n = tree;
+    pts.forEach((x, i) => { if (i === pts.length - 1) n[x] = null; else { if (!n[x]) n[x] = {}; n = n[x]; } });
+  });
+  el.innerHTML = rnode(tree, '', 0);
+}
+
+function rnode(node, base, d) {
+  let h = '';
+  const entries = Object.entries(node).sort(([,a],[,b]) => (a!==null?-1:0) - (b!==null?-1:0));
+  for (const [name, val] of entries) {
+    const fp = base ? base+'/'+name : name;
+    if (val !== null) {
+      const open = S.fopen[fp] !== false;
+      h += `<div class="fitem folder" style="--d:${d}" onclick="togFold('${fp}')">
+        <span class="fi-chev">${open?'▾':'▸'}</span><span class="fi-icon fi-folder">📁</span>${esc(name)}</div>`;
+      if (open) h += rnode(val, fp, d+1);
+    } else {
+      h += `<div class="fitem ${S.active===fp?'active':''}" style="--d:${d+1}" onclick="openFile('${fp}')">
+        <span class="fi-chev"></span>${ficon(fp)}${esc(name)}</div>`;
+    }
+  }
+  return h;
+}
+
+function togFold(p) { S.fopen[p] = S.fopen[p] === false; renderTree(); }
+function collapseAll() {
+  Object.keys(S.files).forEach(f => { f.split('/').reduce((a,x,i,arr) => { if (i<arr.length-1) { const fp = a?a+'/'+x:x; S.fopen[fp]=false; return fp; } return a; }, ''); });
+  renderTree();
+}
+
+// ── Tabs ───────────────────────────────────────────────────────────────
+function renderTabs() {
+  document.getElementById('tab-bar').innerHTML = S.tabs.map(p => {
+    const n = p.split('/').pop(), act = p === S.active;
+    return `<div class="etab ${act?'active':''}" onclick="openFile('${p}')">${ficon(p)} ${esc(n)} <span class="etab-x" onclick="event.stopPropagation();closeTab('${p}')">✕</span></div>`;
+  }).join('');
+}
+
+function openFile(p) {
+  if (!S.files.hasOwnProperty(p)) return;
+  if (!S.tabs.includes(p)) S.tabs.push(p);
+  S.active = p;
+  renderTabs(); renderTree();
+  document.getElementById('breadcrumb').innerHTML = p.split('/').join(' <span style="color:var(--vsc-text-dim)">›</span> ');
+  showContent(p);
+}
+
+function closeTab(p) {
+  S.tabs = S.tabs.filter(x => x !== p);
+  if (S.active === p) S.active = S.tabs[S.tabs.length - 1] || null;
+  if (models[p]) { models[p].dispose(); delete models[p]; }
+  renderTabs(); renderTree();
+  if (S.active) { showContent(S.active); } else { ed.setValue(getWelcome()); ed.updateOptions({readOnly:true}); document.getElementById('breadcrumb').innerHTML = ''; }
+}
+
+function showContent(p) {
+  const c = S.files[p] || '', mw = document.getElementById('monaco-wrap'), mp = document.getElementById('md-pv');
+  if (p.endsWith('.md')) {
+    mw.style.display = 'none'; mp.style.display = 'block';
+    mp.innerHTML = renderMD(c);
+    document.getElementById('sb-lang').textContent = 'Markdown';
+  } else {
+    mp.style.display = 'none'; mw.style.display = 'block';
+    if (!models[p]) models[p] = monaco.editor.createModel(c, lang(p));
+    ed.setModel(models[p]);
+    ed.updateOptions({ readOnly: false });
+    document.getElementById('sb-lang').textContent = lang(p)==='javascript'?'JavaScript':lang(p)==='json'?'JSON':lang(p);
+  }
+  document.getElementById('sb-finfo').textContent = `${c.split('\n').length} lines`;
+}
+
+function renderMD(md) {
+  return md.replace(/^### (.+)$/gm,'<h3>$1</h3>').replace(/^## (.+)$/gm,'<h2>$1</h2>').replace(/^# (.+)$/gm,'<h1>$1</h1>')
+    .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>').replace(/`(.+?)`/g,'<code>$1</code>')
+    .replace(/^- (.+)$/gm,'<li>$1</li>').replace(/\n\n/g,'</p><p>').replace(/\n/g,'<br/>');
+}
+
+// ── Load domains ───────────────────────────────────────────────────────
+const PROJECT_Q = 'project_id=' + encodeURIComponent(localStorage.getItem('sapActiveProject') || '');
+
+async function loadDomains() {
+  try {
+    const r = await (await fetch('/rules/domains?' + PROJECT_Q)).json();
+    const ds = r.data || [];
+    const sel = document.getElementById('domain-select');
+    ds.forEach(d => { const o = document.createElement('option'); o.value = d.id; o.textContent = `${d.label} (${d.rule_count})`; sel.appendChild(o); });
+  } catch(e) { console.error(e); }
+}
+
+async function onDomainChange() {
+  const dom = document.getElementById('domain-select').value, btn = document.getElementById('gen-btn'), lbl = document.getElementById('rc-label');
+  if (!dom) { btn.disabled = true; S.rules = []; lbl.textContent = ''; return; }
+  try {
+    const r = await (await fetch('/rules/?' + PROJECT_Q + '&domain=' + encodeURIComponent(dom))).json();
+    S.rules = r.data || [];
+    btn.disabled = S.rules.length === 0;
+    lbl.textContent = S.rules.length ? S.rules.length + ' rules available' : 'No rules — create them in SAP Rules first';
+  } catch(e) { btn.disabled = true; lbl.textContent = 'Error loading rules'; }
+}
+
+// ── Generate code ──────────────────────────────────────────────────────
+async function generateCode() {
+  if (!S.rules.length) return;
+  const btn = document.getElementById('gen-btn');
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Generating...';
+
+  try {
+    const r = await (await fetch('/rules/generate-validation-code', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ rules: S.rules }),
+    })).json();
+
+    let files = r.files || {};
+    // Fallback if single code returned
+    if (r.code && !Object.keys(files).length) files = { 'validators/main.js': r.code };
+    if (!Object.keys(files).length) { toast('No code generated', 'error'); return; }
+
+    S.files = files; S.tabs = []; S.fopen = {};
+    Object.values(models).forEach(m => m.dispose()); models = {};
+
+    // Open all folders
+    Object.keys(files).forEach(f => { const pts = f.split('/'); for (let i=0;i<pts.length-1;i++) S.fopen[pts.slice(0,i+1).join('/')]=true; });
+
+    renderTree();
+    const main = Object.keys(files).find(f=>f.includes('main.js')) || Object.keys(files)[0];
+    openFile(main);
+    toast(`Generated ${Object.keys(files).length} files from ${S.rules.length} rules`, 'success');
+    updRun();
+  } catch(e) { toast('Failed: '+e.message, 'error'); }
+  finally { btn.disabled = false; btn.innerHTML = '⚡ Generate Code'; }
+}
+
+// ── Data file ──────────────────────────────────────────────────────────
+function handleDataFile(e) { const f = e.target.files[0]; if (f) parseData(f); e.target.value = ''; }
+
+const ea = document.getElementById('editor-area');
+ea.addEventListener('dragover', e => { e.preventDefault(); document.getElementById('drop-ov').classList.add('vis'); });
+ea.addEventListener('dragleave', e => { if (!ea.contains(e.relatedTarget)) document.getElementById('drop-ov').classList.remove('vis'); });
+ea.addEventListener('drop', e => { e.preventDefault(); document.getElementById('drop-ov').classList.remove('vis'); if (e.dataTransfer.files[0]) parseData(e.dataTransfer.files[0]); });
+
+function parseData(file) {
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const wb = XLSX.read(new Uint8Array(e.target.result), {type:'array'});
+      const sn = wb.SheetNames[0], rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], {defval:''});
+      if (!rows.length) { toast('File is empty','error'); return; }
+      S.data = { rows, headers: Object.keys(rows[0]), fileName: file.name, sheet: sn };
+      document.getElementById('data-badge').style.display = 'block';
+      toast(`Loaded ${rows.length} rows from "${file.name}" — stays in browser`, 'success');
+      tlog(`✓ Data loaded: ${file.name} (${rows.length} rows × ${Object.keys(rows[0]).length} cols)`, 'ok');
+      updRun();
+    } catch(err) { toast('Parse failed: '+err.message,'error'); }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+// ── Run validation ─────────────────────────────────────────────────────
+function updRun() {
+  const mf = Object.keys(S.files).find(f => f.includes('main.js'));
+  document.getElementById('run-btn').disabled = !(mf && S.files[mf] && S.files[mf].includes('validate') && S.data);
+}
+
+function runValidation() {
+  const mf = Object.keys(S.files).find(f => f.includes('main.js'));
+  if (!mf || !S.data) return;
+
+  // Sync editor content
+  if (models[mf]) { S.files[mf] = models[mf].getValue(); }
+  const code = S.files[mf];
+
+  const btn = document.getElementById('run-btn');
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Running...';
+  showTerm(); tlog('▶ Running validation...', 'info');
+
+  const wc = `'use strict';self.onmessage=function(e){const{code,rows}=e.data;try{const fn=new Function('rows',code+'\\nreturn validate(rows);');const t0=performance.now();const errs=fn(rows);self.postMessage({ok:true,errors:errs||[],ms:performance.now()-t0});}catch(err){self.postMessage({ok:false,error:err.message,stack:err.stack});}};`;
+  const blob = new Blob([wc], {type:'application/javascript'});
+  const w = new Worker(URL.createObjectURL(blob));
+
+  w.onmessage = e => {
+    w.terminate(); URL.revokeObjectURL(blob); rstRun();
+    if (e.data.ok) {
+      S.results = e.data.errors;
+      const ms = e.data.ms, errs = S.results.filter(r=>r.severity==='critical'||r.severity==='high').length,
+            warns = S.results.filter(r=>r.severity==='medium'||r.severity==='low').length;
+      tlog(`✓ Done in ${ms<1000?Math.round(ms)+'ms':(ms/1000).toFixed(2)+'s'}`, 'ok');
+      tlog(`  ${S.data.rows.length} rows · ${S.results.length} issues`, 'info');
+      if (errs) tlog(`  ✗ ${errs} errors`, 'err');
+      if (warns) tlog(`  ⚠ ${warns} warnings`, 'warn');
+      if (!S.results.length) tlog('  ✓ All rows passed!', 'ok');
+      document.getElementById('sb-errs').style.display = errs?'':'none'; document.getElementById('sb-ec').textContent = errs;
+      document.getElementById('sb-warns').style.display = warns?'':'none'; document.getElementById('sb-wc').textContent = warns;
+      if (S.results.length) genResultFiles();
+    } else {
+      tlog(`✗ Error: ${e.data.error}`, 'err');
+      if (e.data.stack) tlog(e.data.stack, 'dim');
+    }
+  };
+  w.onerror = err => { w.terminate(); rstRun(); tlog('✗ Worker error: '+err.message,'err'); };
+  w.postMessage({ code, rows: S.data.rows });
+}
+
+function rstRun() {
+  const btn = document.getElementById('run-btn');
+  btn.disabled = false; btn.innerHTML = '▶ Run on Data';
+}
+
+function genResultFiles() {
+  const hdr = `// Validation Results — ${new Date().toLocaleString()}\n// Data: ${S.data.fileName} (${S.data.rows.length} rows)\n// Issues: ${S.results.length}\n// ${'─'.repeat(50)}\n`;
+  const lines = S.results.slice(0,300).map(r =>
+    `Row ${r.row||'?'} | ${r.column||'-'} | [${(r.severity||'medium').toUpperCase()}] ${r.rule||''}: ${r.message||''} (value: ${JSON.stringify(r.value??'')})`
+  );
+  S.files['output/results.log'] = hdr + lines.join('\n') + (S.results.length > 300 ? `\n\n// ... +${S.results.length-300} more` : '');
+  S.files['output/results.json'] = JSON.stringify(S.results.slice(0,1000), null, 2);
+  S.fopen['output'] = true;
+  renderTree();
+  toast(`${S.results.length} issues → see output/ folder`, S.results.length?'error':'success');
+}
+
+// ── Terminal ───────────────────────────────────────────────────────────
+function showTerm() { document.getElementById('term-panel').style.display = 'flex'; }
+function toggleTerm() { const el = document.getElementById('term-panel'); el.style.display = el.style.display === 'none'?'flex':'none'; }
+function clearTerm() { document.getElementById('term-body').innerHTML = ''; }
+function tlog(txt, cls) {
+  const b = document.getElementById('term-body'), d = document.createElement('div');
+  d.className = 'tl' + (cls?' t-'+cls:''); d.textContent = txt;
+  b.appendChild(d); b.scrollTop = b.scrollHeight;
+}
+
+// ── Utils ──────────────────────────────────────────────────────────────
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+function toast(msg, type='info') {
+  const t = document.createElement('div'); t.className = 'toast toast-'+type; t.textContent = msg;
+  document.body.appendChild(t); setTimeout(()=>t.remove(), 3500);
+}
+</script>
+</body>
+</html>
