@@ -161,6 +161,7 @@
     <a href="/" class="nav-tab">Data Validation</a>
     <a href="/sap-rules" class="nav-tab">SAP Rules</a>
     <a href="/data-profiling" class="nav-tab">Data Profiling</a>
+    <a href="/excel-to-postgres" class="nav-tab">Excel → PostgreSQL</a>
     <a href="/validate" class="nav-tab active">Run Validation</a>
   </nav>
   <div class="nav-spacer"></div>
@@ -416,9 +417,18 @@ function renderMD(md) {
 }
 
 // ── Load domains ───────────────────────────────────────────────────────
-const PROJECT_Q = 'project_id=' + encodeURIComponent(localStorage.getItem('sapActiveProject') || '');
+let PROJECT_Q = 'project_id=' + encodeURIComponent(localStorage.getItem('sapActiveProject') || '');
 
 async function loadDomains() {
+  try {
+    const projects = (await (await fetch('/rules/projects')).json()).data || [];
+    const stored = localStorage.getItem('sapActiveProject');
+    const p = projects.find(x => x.project_id === stored) || projects[0];
+    if (p) {
+      PROJECT_Q = 'project_id=' + encodeURIComponent(p.project_id);
+      if (p.project_id !== stored) localStorage.setItem('sapActiveProject', p.project_id);
+    }
+  } catch (_) {}
   try {
     const r = await (await fetch('/rules/domains?' + PROJECT_Q)).json();
     const ds = r.data || [];

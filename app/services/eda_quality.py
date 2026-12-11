@@ -274,7 +274,7 @@ def column_findings(sheet: str, column: str, raw: pd.Series) -> tuple[list[dict[
     meta["distinct"] = distinct
     meta["non_null"] = len(s)
     _anomalies(col, s, display_vals, family, num_values, valid, vstrip, m_plain, m_thousands, dates, date_text,
-               distinct, code_like=meta["code_like"])
+               distinct, code_like=meta["code_like"], reported=reported)
 
     lens = pd.concat([vstrip, nums.map(_display)]).str.len()
     meta["max_len"] = int(lens.max()) if len(lens) else 0
@@ -284,7 +284,7 @@ def column_findings(sheet: str, column: str, raw: pd.Series) -> tuple[list[dict[
 def _anomalies(
     col: _Collector, s: pd.Series, display_vals: pd.Series, family: str, num_values: pd.Series,
     valid: pd.Series, vstrip: pd.Series, m_plain: pd.Series, m_thousands: pd.Series,
-    dates: pd.Series, date_text: pd.Series, distinct: int, code_like: bool,
+    dates: pd.Series, date_text: pd.Series, distinct: int, code_like: bool, reported: set[Any],
 ) -> None:
     """Statistical anomalies: outliers, unexpected signs, odd dates, rare values, duplicates in keys."""
     n = len(s)
@@ -342,8 +342,9 @@ def _anomalies(
         vc = display_vals.value_counts()
         rare = vc[(vc == 1) & (vc.max() >= 10)]
         if 0 < len(rare) <= max(3, distinct // 3):
-            col.add("Anomaly", f"Rare values in a code list ({len(rare)} value(s) used only once among {distinct} codes)",
-                    "low", s.loc[display_vals[display_vals.isin(rare.index)].index].sort_index(),
+            rare_rows = display_vals[display_vals.isin(rare.index) & ~display_vals.index.isin(list(reported))]
+            col.add("Anomaly", f"Rare values in a code list ({len(rare_rows)} value(s) used only once among {distinct} codes)",
+                    "low", s.loc[rare_rows.index].sort_index(),
                     "Verify these codes exist in SAP customizing; they may be typos")
 
     if n >= 10 and distinct == 1:

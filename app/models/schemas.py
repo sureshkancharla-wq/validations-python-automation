@@ -204,3 +204,20 @@ class ImportRulesRequest(BaseModel):
     domains: list[str] = []   # empty = all domains
     rule_ids: list[str] = []  # empty = all rules (within selected domains)
     skip_duplicates: bool = True
+
+
+# ── Excel → PostgreSQL ─────────────────────────────────────────────────────
+
+class PgMappingPayload(BaseModel):
+    project_id: str = ""
+    name: str = Field("", max_length=200)
+    source_filename: str = Field("", max_length=300)
+    target_schema: str = Field("excel_import", max_length=63)
+    load_mode: str = "recreate"
+    upload_token: str = ""
+    sheets: list[dict[str, Any]] = []
+
+
+class PgLoadRequest(PgMappingPayload):
+    mapping_id: str = ""
+    save_mapping: bool = True

@@ -996,6 +996,7 @@
     }
     .modal-gen-txt { font-size: .8rem; color: var(--text-muted); }
     .modal-box { position: relative; }
+    #modal-phase-1.hidden, #modal-phase-2.hidden { display: none; }
 
     /* ── Project switcher ───────────────────────────────────────────────────── */
     .project-box {
@@ -1395,6 +1396,10 @@
       <a href="/data-profiling" class="nav-page-tab">
         <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
         Data Profiling
+      </a>
+      <a href="/excel-to-postgres" class="nav-page-tab">
+        <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+        Excel → PostgreSQL
       </a>
       <a href="/validate" class="nav-page-tab">
         <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
