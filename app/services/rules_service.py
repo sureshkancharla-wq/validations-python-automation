@@ -85,6 +85,37 @@ CREATE TABLE IF NOT EXISTS eda_profiles (
 CREATE INDEX IF NOT EXISTS idx_eda_profiles_project ON eda_profiles (project_id, created_at DESC);
 """
 
+_DDL_EXCEL_PG = """
+CREATE TABLE IF NOT EXISTS excel_pg_mappings (
+    mapping_id        VARCHAR(12)  PRIMARY KEY,
+    project_id        VARCHAR(12)  NOT NULL,
+    name              VARCHAR(200) NOT NULL,
+    source_filename   VARCHAR(300) NOT NULL DEFAULT '',
+    target_schema     VARCHAR(63)  NOT NULL DEFAULT 'excel_import',
+    load_mode         VARCHAR(20)  NOT NULL DEFAULT 'recreate',
+    sheets            JSONB        NOT NULL DEFAULT '[]',
+    last_upload_token VARCHAR(40)  NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    UNIQUE (project_id, name)
+);
+CREATE TABLE IF NOT EXISTS excel_pg_loads (
+    load_id          VARCHAR(12)  PRIMARY KEY,
+    mapping_id       VARCHAR(12),
+    project_id       VARCHAR(12)  NOT NULL,
+    status           VARCHAR(20)  NOT NULL,
+    mode             VARCHAR(20)  NOT NULL,
+    target_schema    VARCHAR(63)  NOT NULL,
+    source_filename  VARCHAR(300) NOT NULL DEFAULT '',
+    summary          JSONB        NOT NULL DEFAULT '{}',
+    error            TEXT         NOT NULL DEFAULT '',
+    created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    started_at       TIMESTAMPTZ,
+    finished_at      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_excel_pg_loads_mapping ON excel_pg_loads (mapping_id, created_at DESC);
+"""
+
 _MIGRATION_ADD_ERROR_COLS = """
 DO $$
 BEGIN
@@ -118,6 +149,7 @@ def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
                 cur.execute(_MIGRATION_ADD_ERROR_COLS)
                 cur.execute(_MIGRATION_ADD_PROJECT_COL)
                 cur.execute(_DDL_EDA_PROFILES)
+                cur.execute(_DDL_EXCEL_PG)
             conn.commit()
         finally:
             _pool.putconn(conn)
@@ -143,7 +175,7 @@ def _row(row: dict) -> dict[str, Any]:
     d = dict(row)
     for k in ("created_at", "updated_at"):
         if k in d and d[k] is not None and not isinstance(d[k], str):
-            d[k] = d[k].isoformat() + "Z"
+            d[k] = d[k].isoformat() + ("Z" if d[k].tzinfo is None else "")
     if "condition_expr" in d:
         d["condition"] = d.pop("condition_expr")
     return d
@@ -232,6 +264,8 @@ class RulesService:
                 cur.execute("DELETE FROM sap_rules WHERE project_id = %s", (project_id,))
                 count = cur.rowcount
                 cur.execute("DELETE FROM eda_profiles WHERE project_id = %s", (project_id,))
+                cur.execute("DELETE FROM excel_pg_loads WHERE project_id = %s", (project_id,))
+                cur.execute("DELETE FROM excel_pg_mappings WHERE project_id = %s", (project_id,))
                 cur.execute("DELETE FROM sap_projects WHERE project_id = %s", (project_id,))
             conn.commit()
         return count

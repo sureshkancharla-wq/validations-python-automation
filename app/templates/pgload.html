@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Excel → PostgreSQL</title>
+  <style>
+    :root {
+      --sap-blue: #0854A0; --sap-blue-dark: #063b75; --sap-blue-pale: #e8f1fb;
+      --success: #107E3E; --success-pale: #e6f4ec;
+      --warning: #DF6E0C; --warning-pale: #fdf1e5;
+      --danger: #B00020; --danger-pale: #fbe8eb;
+      --bg: #F5F6F7; --surface: #fff; --border: #D1D5DB; --border-light: #E9ECEF;
+      --text: #1D2D3E; --text-muted: #556B82;
+      --radius: 8px; --radius-lg: 12px;
+      --shadow: 0 1px 4px rgba(0,0,0,.08), 0 2px 12px rgba(0,0,0,.06);
+      --font: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --mono: 'Cascadia Code', 'Consolas', monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--font); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+
+    #navbar { height: 56px; background: var(--sap-blue); color: #fff; display: flex; align-items: center; gap: 1rem; padding: 0 1rem; box-shadow: 0 2px 8px rgba(0,0,0,.2); position: sticky; top: 0; z-index: 50; }
+    .nav-brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; white-space: nowrap; }
+    .nav-divider { width: 1px; height: 24px; background: rgba(255,255,255,.2); }
+    .nav-page-tabs { display: flex; align-self: stretch; }
+    .nav-page-tab { display: flex; align-items: center; padding: 0 .85rem; font-size: .82rem; font-weight: 500; color: rgba(255,255,255,.55); text-decoration: none; border-bottom: 2.5px solid transparent; white-space: nowrap; }
+    .nav-page-tab.active { color: #fff; border-bottom-color: #fff; }
+    .nav-page-tab:hover:not(.active) { color: rgba(255,255,255,.85); }
+    .project-chip { font-size: .72rem; font-weight: 600; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.25); border-radius: 20px; padding: .2rem .65rem; }
+
+    .layout { display: grid; grid-template-columns: 290px 1fr; gap: 1rem; max-width: 1600px; margin: 0 auto; padding: 1.25rem; align-items: start; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+    .card + .card { margin-top: 1rem; }
+    .card-head { display: flex; align-items: center; gap: .5rem; padding: .8rem 1rem; border-bottom: 1px solid var(--border-light); flex-wrap: wrap; }
+    .card-head h3 { font-size: .95rem; font-weight: 700; }
+    .card-body { padding: 1rem; }
+    .muted { color: var(--text-muted); font-size: .8rem; }
+    .step { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: var(--sap-blue); color: #fff; font-size: .75rem; font-weight: 700; align-items: center; justify-content: center; }
+
+    .btn { display: inline-flex; align-items: center; gap: .35rem; border-radius: var(--radius); padding: .45rem .95rem; font-size: .84rem; font-weight: 600; cursor: pointer; border: 1px solid transparent; font-family: var(--font); transition: all .15s; white-space: nowrap; }
+    .btn-primary { background: var(--sap-blue); color: #fff; }
+    .btn-primary:hover { background: var(--sap-blue-dark); }
+    .btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
+    .btn-secondary:hover { border-color: var(--sap-blue); color: var(--sap-blue); }
+    .btn-success { background: var(--success); color: #fff; }
+    .btn-success:hover { filter: brightness(.92); }
+    .btn-sm { padding: .25rem .6rem; font-size: .75rem; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .spin { width: 14px; height: 14px; border: 2px solid rgba(8,84,160,.25); border-top-color: var(--sap-blue); border-radius: 50%; animation: spin .7s linear infinite; display: inline-block; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    input[type=text], select { padding: .42rem .6rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: .84rem; font-family: var(--font); outline: none; background: #fff; }
+    input[type=text]:focus, select:focus { border-color: var(--sap-blue); box-shadow: 0 0 0 3px var(--sap-blue-pale); }
+    input.invalid { border-color: var(--danger) !important; background: var(--danger-pale); }
+    .mono { font-family: var(--mono); font-size: .78rem; }
+    .form-grid { display: grid; grid-template-columns: 2fr 1fr 1.3fr; gap: .75rem; }
+    .form-grid label { display: block; font-size: .74rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: .25rem; }
+    .form-grid input, .form-grid select { width: 100%; }
+
+    .drop { margin-top: .9rem; border: 2px dashed var(--border); border-radius: var(--radius-lg); padding: 1.1rem; text-align: center; color: var(--text-muted); cursor: pointer; transition: all .2s; }
+    .drop:hover, .drop.over { border-color: var(--sap-blue); background: var(--sap-blue-pale); color: var(--sap-blue); }
+    .drop strong { color: var(--text); }
+
+    /* Mapping list */
+    .map-item { padding: .6rem .9rem; border-bottom: 1px solid var(--border-light); cursor: pointer; }
+    .map-item:hover { background: #f8fafb; }
+    .map-item.active { background: var(--sap-blue-pale); border-left: 3px solid var(--sap-blue); }
+    .map-name { font-weight: 600; font-size: .84rem; }
+    .map-meta { font-size: .7rem; color: var(--text-muted); }
+
+    .badge { display: inline-block; font-size: .62rem; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; padding: .1rem .4rem; border-radius: 4px; vertical-align: middle; white-space: nowrap; }
+    .b-new { background: #e0f2fe; color: #0369a1; }
+    .b-matched { background: var(--success-pale); color: var(--success); }
+    .b-missing { background: var(--danger-pale); color: var(--danger); }
+    .b-type_changed { background: var(--warning-pale); color: #8a4508; }
+    .b-succeeded { background: var(--success-pale); color: var(--success); }
+    .b-failed { background: var(--danger-pale); color: var(--danger); }
+    .b-running, .b-queued { background: var(--sap-blue-pale); color: var(--sap-blue); }
+
+    .diff-banner { background: #fffbeb; border: 1px solid #fde68a; border-radius: var(--radius); padding: .6rem .85rem; font-size: .82rem; color: #78350f; margin-bottom: .85rem; }
+
+    /* Sheet cards */
+    .sheet { border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: .65rem; overflow: hidden; }
+    .sheet.excluded { opacity: .6; }
+    .sheet.missing { border-color: #f5b5bf; }
+    .sheet-head { display: flex; align-items: center; gap: .6rem; padding: .55rem .75rem; background: #f8fafc; flex-wrap: wrap; }
+    .sheet-src { font-weight: 700; font-size: .86rem; }
+    .arrow { color: var(--text-muted); }
+    .sheet-head .tbl { width: 240px; }
+    .toggle { margin-left: auto; background: none; border: none; cursor: pointer; color: var(--sap-blue); font-weight: 600; font-size: .78rem; }
+    .sheet-body { padding: .5rem .75rem .75rem; display: none; }
+    .sheet.open .sheet-body { display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+    thead th { background: #eef3f9; color: var(--sap-blue-dark); font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; text-align: left; padding: .4rem .45rem; white-space: nowrap; }
+    tbody td { padding: .3rem .45rem; border-bottom: 1px solid var(--border-light); vertical-align: middle; }
+    tbody tr.col-missing td { background: #fff5f6; }
+    tbody tr.col-off td:not(:first-child) { opacity: .5; }
+    td input[type=text] { width: 100%; padding: .3rem .45rem; font-size: .8rem; }
+    td .type-in { width: 150px; font-family: var(--mono); font-size: .76rem; }
+    .sample { font-family: var(--mono); font-size: .7rem; color: var(--text-muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+    .errors { background: var(--danger-pale); border: 1px solid #f5b5bf; color: var(--danger); border-radius: var(--radius); padding: .6rem .85rem; font-size: .8rem; margin-top: .75rem; }
+    .errors li { margin-left: 1rem; }
+    .status-line { display: flex; align-items: center; gap: .5rem; margin-top: .75rem; font-size: .85rem; }
+    .result-table td, .result-table th { font-size: .78rem; }
+    .ex { font-family: var(--mono); font-size: .7rem; color: var(--text-muted); }
+    .history-item { display: flex; gap: .6rem; align-items: center; padding: .4rem 0; border-bottom: 1px solid var(--border-light); font-size: .78rem; cursor: pointer; }
+    .history-item:hover { background: #f8fafb; }
+
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 1rem; }
+    .modal-bg.hide { display: none; }
+    .modal { background: var(--surface); border-radius: var(--radius-lg); width: 100%; max-width: 860px; max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 8px 32px rgba(0,0,0,.25); }
+    .modal-head { display: flex; align-items: center; padding: .85rem 1.1rem; border-bottom: 1px solid var(--border); }
+    .modal-head h3 { flex: 1; font-size: 1rem; }
+    .modal-body { padding: 1rem 1.1rem; overflow: auto; }
+    .modal-foot { display: flex; justify-content: flex-end; gap: .5rem; padding: .8rem 1.1rem; border-top: 1px solid var(--border); }
+    pre.sql { background: #1e293b; color: #e2e8f0; padding: .85rem; border-radius: var(--radius); font-family: var(--mono); font-size: .75rem; white-space: pre-wrap; max-height: 45vh; overflow: auto; }
+    .warn-box { background: var(--warning-pale); border: 1px solid #f5c99a; color: #8a4508; border-radius: var(--radius); padding: .6rem .85rem; font-size: .8rem; margin-bottom: .75rem; }
+    .close-x { background: none; border: none; font-size: 1.1rem; cursor: pointer; color: var(--text-muted); }
+
+    #toast { position: fixed; bottom: 1.25rem; right: 1.25rem; display: flex; flex-direction: column; gap: .5rem; z-index: 999; }
+    .toast { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--sap-blue); border-radius: var(--radius); padding: .65rem .9rem; font-size: .82rem; box-shadow: var(--shadow); max-width: 420px; }
+    .toast.error { border-left-color: var(--danger); }
+    .toast.success { border-left-color: var(--success); }
+    .hide { display: none !important; }
+    @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } .form-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<div id="toast"></div>
+<datalist id="pg-types">
+  <option value="TEXT"></option><option value="VARCHAR(10)"></option><option value="VARCHAR(20)"></option>
+  <option value="VARCHAR(40)"></option><option value="VARCHAR(100)"></option><option value="VARCHAR(255)"></option>
+  <option value="SMALLINT"></option><option value="INTEGER"></option><option value="BIGINT"></option>
+  <option value="NUMERIC"></option><option value="NUMERIC(15,2)"></option><option value="DOUBLE PRECISION"></option>
+  <option value="DATE"></option><option value="TIMESTAMP"></option><option value="BOOLEAN"></option>
+</datalist>
+
+<nav id="navbar">
+  <div class="nav-brand">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+    Excel → PostgreSQL
+  </div>
+  <div class="nav-divider"></div>
+  <nav class="nav-page-tabs">
+    <a href="/" class="nav-page-tab">Data Validation</a>
+    <a href="/sap-rules" class="nav-page-tab">SAP Rules</a>
+    <a href="/data-profiling" class="nav-page-tab">Data Profiling</a>
+    <a href="/excel-to-postgres" class="nav-page-tab active">Excel → PostgreSQL</a>
+    <a href="/validate" class="nav-page-tab">Run Validation</a>
+  </nav>
+  <div class="nav-divider"></div>
+  <span class="project-chip" id="project-chip">Project: …</span>
+</nav>
+
+<div class="layout">
+  <!-- Saved mappings -->
+  <aside class="card">
+    <div class="card-head">
+      <h3>Saved Mappings</h3>
+      <button class="btn btn-primary btn-sm" style="margin-left:auto" onclick="newMapping()">+ New</button>
+    </div>
+    <div id="mapping-list"><div class="muted" style="padding:1rem">Loading…</div></div>
+  </aside>
+
+  <main>
+    <!-- 1. Source -->
+    <section class="card">
+      <div class="card-head"><span class="step">1</span><h3>Source file &amp; target</h3><span class="muted" id="mapping-label"></span></div>
+      <div class="card-body">
+        <div class="form-grid">
+          <div><label for="m-name">Mapping name</label><input type="text" id="m-name" maxlength="200" placeholder="e.g. Vendor Master Load" oninput="persist()" /></div>
+          <div><label for="m-schema">Target schema</label><input type="text" id="m-schema" class="mono" maxlength="63" value="excel_import" oninput="validateIdentInput(this); persist()" /></div>
+          <div><label for="m-mode">Load mode</label>
+            <select id="m-mode" onchange="persist()">
+              <option value="recreate">Recreate tables (drop &amp; create)</option>
+              <option value="truncate">Replace data (truncate &amp; insert)</option>
+              <option value="append">Append rows</option>
+            </select>
+          </div>
+        </div>
+        <div class="drop" id="drop" onclick="document.getElementById('file').click()">
+          <strong id="drop-label">Drop an Excel file here or click to browse</strong>
+          <div class="muted" id="drop-hint">.xlsx, .xls or .csv — every sheet becomes a table</div>
+        </div>
+        <input type="file" id="file" accept=".xlsx,.xls,.csv" class="hide" />
+      </div>
+    </section>
+
+    <!-- 2. Mapping -->
+    <section class="card hide" id="mapping-card">
+      <div class="card-head">
+        <span class="step">2</span><h3>Sheet → table &amp; column mapping</h3>
+        <span class="muted" id="file-label"></span>
+        <div class="actions" style="margin-left:auto">
+          <button class="btn btn-secondary btn-sm" onclick="toggleAll(true)">Expand all</button>
+          <button class="btn btn-secondary btn-sm" onclick="toggleAll(false)">Collapse all</button>
+          <button class="btn btn-secondary btn-sm" onclick="autoName()" title="Re-generate snake_case table and column names from the Excel names">Auto-name</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="diff-banner" class="diff-banner hide"></div>
+        <div id="sheets"></div>
+      </div>
+    </section>
+
+    <!-- 3. Load -->
+    <section class="card hide" id="load-card">
+      <div class="card-head"><span class="step">3</span><h3>Save &amp; load</h3></div>
+      <div class="card-body">
+        <div class="actions">
+          <button class="btn btn-secondary" onclick="saveMapping()">💾 Save mapping</button>
+          <button class="btn btn-secondary" onclick="openPreview(false)">Preview SQL</button>
+          <button class="btn btn-success" id="load-btn" onclick="openPreview(true)">⇪ Load to PostgreSQL</button>
+          <span class="muted">Loads run in the background — you can switch tabs.</span>
+        </div>
+        <div id="errors" class="errors hide"></div>
+        <div id="load-status" class="status-line hide"></div>
+        <div id="load-result"></div>
+        <div id="history-wrap" class="hide" style="margin-top:1rem">
+          <div class="muted" style="font-weight:700;text-transform:uppercase;letter-spacing:.04em;font-size:.7rem;margin-bottom:.25rem">Load history</div>
+          <div id="history"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Preview / confirm modal -->
+<div class="modal-bg hide" id="preview-modal">
+  <div class="modal">
+    <div class="modal-head"><h3 id="preview-title">SQL preview</h3><button class="close-x" onclick="closePreview()">✕</button></div>
+    <div class="modal-body">
+      <div id="preview-warn"></div>
+      <pre class="sql" id="preview-sql"></pre>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-secondary" onclick="copySql()">Copy SQL</button>
+      <button class="btn btn-secondary" onclick="closePreview()">Close</button>
+      <button class="btn btn-success hide" id="confirm-load-btn" onclick="startLoad()">Confirm &amp; Load</button>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
+const TYPE_RE = /^(TEXT|VARCHAR\(\d{1,5}\)|SMALLINT|INTEGER|BIGINT|NUMERIC(\(\d{1,2},\s?\d{1,2}\))?|DOUBLE PRECISION|DATE|TIMESTAMP|BOOLEAN)$/i;
+const STORE = 'pgState';
+
+const S = {
+  projectId: localStorage.getItem('sapActiveProject') || '',
+  mappings: [], mappingId: null, uploadToken: '', filename: '', sheets: [], open: new Set(),
+  loadId: null, pollTimer: null,
+};
+const pq = () => 'project_id=' + encodeURIComponent(S.projectId);
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+function toast(msg, type = 'info') {
+  const t = document.createElement('div');
+  t.className = `toast ${type}`; t.textContent = msg;
+  document.getElementById('toast').appendChild(t);
+  setTimeout(() => t.remove(), 4500);
+}
+const fmt = n => Number(n || 0).toLocaleString();
+const when = iso => iso ? new Date(iso).toLocaleString() : '';
+
+async function api(method, url, body) {
+  const opts = { method, headers: {} };
+  if (body instanceof FormData) opts.body = body;
+  else if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const r = await fetch(url, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const d = data.detail;
+    const err = new Error(typeof d === 'string' ? d : (d?.message || data.message || `HTTP ${r.status}`));
+    err.list = d?.errors || data.errors || [];
+    throw err;
+  }
+  return data;
+}
+
+function toIdentifier(name, fallback = 'col') {
+  let s = String(name).replace(/\*/g, '').replace(/[^0-9A-Za-z]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase();
+  if (!s) s = fallback;
+  if (/^\d/.test(s)) s = `${fallback}_${s}`;
+  return s.slice(0, 63);
+}
+
+// ── Persistence (survives tab switches) ─────────────────────────────
+let persistTimer = null;
+function persist() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    localStorage.setItem(STORE, JSON.stringify({
+      projectId: S.projectId, mappingId: S.mappingId, uploadToken: S.uploadToken, filename: S.filename,
+      sheets: S.sheets, open: [...S.open], loadId: S.loadId,
+      name: val('m-name'), schema: val('m-schema'), mode: val('m-mode'),
+    }));
+  }, 250);
+}
+function restore() {
+  try {
+    const st = JSON.parse(localStorage.getItem(STORE) || 'null');
+    if (!st || st.projectId !== S.projectId) return false;
+    Object.assign(S, { mappingId: st.mappingId, uploadToken: st.uploadToken, filename: st.filename,
+                       sheets: st.sheets || [], open: new Set(st.open || []), loadId: st.loadId });
+    setVal('m-name', st.name || ''); setVal('m-schema', st.schema || 'excel_import'); setVal('m-mode', st.mode || 'recreate');
+    return S.sheets.length > 0 || !!S.mappingId;
+  } catch (_) { return false; }
+}
+const val = id => document.getElementById(id).value;
+const setVal = (id, v) => { document.getElementById(id).value = v; };
+
+// ── Project & mappings ──────────────────────────────────────────────
+async function resolveProject() {
+  try {
+    const projects = (await api('GET', '/rules/projects')).data || [];
+    const p = projects.find(x => x.project_id === S.projectId) || projects[0];
+    if (p) {
+      S.projectId = p.project_id;
+      localStorage.setItem('sapActiveProject', p.project_id);
+      document.getElementById('project-chip').textContent = 'Project: ' + p.name;
+    }
+  } catch (_) {}
+}
+
+async function loadMappings() {
+  try { S.mappings = (await api('GET', '/pgload/mappings?' + pq())).data || []; }
+  catch (e) { S.mappings = []; toast('Could not load mappings: ' + e.message, 'error'); }
+  renderMappingList();
+}
+
+function renderMappingList() {
+  const el = document.getElementById('mapping-list');
+  if (!S.mappings.length) {
+    el.innerHTML = '<div class="muted" style="padding:1rem">No saved mappings yet. Upload an Excel file, adjust the names and save.</div>';
+    return;
+  }
+  el.innerHTML = S.mappings.map(m => `
+    <div class="map-item ${m.mapping_id === S.mappingId ? 'active' : ''}" onclick="openMapping('${esc(m.mapping_id)}')">
+      <div class="map-name">${esc(m.name)}</div>
+      <div class="map-meta">${esc(m.source_filename || '—')} · ${m.sheet_count} sheet${m.sheet_count !== 1 ? 's' : ''} · schema <span class="mono">${esc(m.target_schema)}</span></div>
+      <div class="map-meta">${m.last_status ? `<span class="badge b-${esc(m.last_status)}">${esc(m.last_status)}</span> ${when(m.last_loaded_at)}` : 'Never loaded'}</div>
+    </div>`).join('');
+}
+
+function newMapping() {
+  Object.assign(S, { mappingId: null, uploadToken: '', filename: '', sheets: [], open: new Set(), loadId: null });
+  setVal('m-name', ''); setVal('m-schema', 'excel_import'); setVal('m-mode', 'recreate');
+  document.getElementById('load-result').innerHTML = '';
+  setStatus('');
+  renderAll();
+  persist();
+}
+
+async function openMapping(id) {
+  try {
+    const res = await api('GET', `/pgload/mappings/${encodeURIComponent(id)}?${pq()}`);
+    const m = res.mapping;
+    Object.assign(S, { mappingId: m.mapping_id, uploadToken: res.upload_token || '', filename: m.source_filename,
+                       sheets: res.sheets || [], open: new Set(), loadId: null });
+    setVal('m-name', m.name); setVal('m-schema', m.target_schema); setVal('m-mode', m.load_mode);
+    document.getElementById('load-result').innerHTML = '';
+    setStatus('');
+    renderAll();
+    loadHistory();
+    persist();
+    if (!res.upload_token) toast('Upload the (updated) Excel file to load this mapping again.', 'info');
+  } catch (e) { toast('Could not open mapping: ' + e.message, 'error'); }
+}
+
+// ── Upload ──────────────────────────────────────────────────────────
+const drop = document.getElementById('drop');
+document.getElementById('file').addEventListener('change', e => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ''; });
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
+
+async function upload(file) {
+  if (!/\.(xlsx|xls|csv)$/i.test(file.name)) { toast('Upload an .xlsx, .xls or .csv file.', 'error'); return; }
+  document.getElementById('drop-label').innerHTML = `<span class="spin"></span> Analyzing ${esc(file.name)}…`;
+  try {
+    const fd = new FormData();
+    fd.append('file', file); fd.append('project_id', S.projectId);
+    if (S.mappingId) fd.append('mapping_id', S.mappingId);
+    const res = await api('POST', '/pgload/upload', fd);
+    S.uploadToken = res.upload_token; S.filename = res.filename; S.sheets = res.sheets; S.open = new Set();
+    if (!val('m-name').trim()) setVal('m-name', file.name.replace(/\.[^.]+$/, ''));
+    renderAll();
+    persist();
+    toast(S.mappingId ? 'Saved mapping re-applied to the updated file.' : 'File analyzed — review the mapping.', 'success');
+  } catch (e) {
+    toast('Upload failed: ' + e.message, 'error');
+  } finally {
+    renderDropLabel();
+  }
+}
+
+function renderDropLabel() {
+  document.getElementById('drop-label').textContent = S.mappingId
+    ? (S.uploadToken ? `📎 ${S.filename} — drop an updated version to re-apply this mapping` : 'Drop the updated Excel file to re-apply this mapping')
+    : (S.uploadToken ? `📎 ${S.filename} — drop another file to start over` : 'Drop an Excel file here or click to browse');
+}
+
+// ── Mapping editor ──────────────────────────────────────────────────
+function renderAll() {
+  renderMappingList();
+  renderDropLabel();
+  document.getElementById('mapping-label').textContent = S.mappingId ? `— editing saved mapping` : '';
+  const has = S.sheets.length > 0;
+  document.getElementById('mapping-card').classList.toggle('hide', !has);
+  document.getElementById('load-card').classList.toggle('hide', !has);
+  document.getElementById('history-wrap').classList.toggle('hide', !S.mappingId);
+  document.getElementById('errors').classList.add('hide');
+  document.getElementById('file-label').textContent = S.filename ? `— ${S.filename}` : '';
+  renderDiff();
+  renderSheets();
+}
+
+function renderDiff() {
+  const el = document.getElementById('diff-banner');
+  const saved = S.sheets.some(s => ['matched', 'missing'].includes(s.status));
+  if (!saved) { el.classList.add('hide'); return; }
+  const cnt = st => S.sheets.filter(s => s.status === st).length;
+  const cols = S.sheets.filter(s => s.status === 'matched').flatMap(s => s.columns);
+  const ccnt = st => cols.filter(c => c.status === st).length;
+  const parts = [`<strong>Saved mapping applied</strong> to ${esc(S.filename || 'the file')}: ${cnt('matched')} sheet(s) matched`];
+  if (cnt('new')) parts.push(`<strong>${cnt('new')} new sheet(s)</strong>`);
+  if (cnt('missing')) parts.push(`<strong>${cnt('missing')} sheet(s) missing</strong> (renamed? re-link below)`);
+  if (ccnt('new')) parts.push(`${ccnt('new')} new column(s)`);
+  if (ccnt('missing')) parts.push(`${ccnt('missing')} column(s) no longer in the file`);
+  if (ccnt('type_changed')) parts.push(`${ccnt('type_changed')} column(s) whose data looks different — check the type`);
+  el.innerHTML = parts.join(' · ');
+  el.classList.remove('hide');
+}
+
+const STATUS_LABEL = { new: 'new', matched: 'saved', missing: 'missing in file', type_changed: 'type changed?' };
+const badge = st => STATUS_LABEL[st] ? `<span class="badge b-${esc(st)}">${esc(STATUS_LABEL[st])}</span>` : '';
+
+function renderSheets() {
+  const newSheets = S.sheets.map((s, i) => [s, i]).filter(([s]) => s.status === 'new');
+  document.getElementById('sheets').innerHTML = S.sheets.map((s, si) => {
+    const missing = s.status === 'missing';
+    const relink = missing && newSheets.length ? `
+      <select onchange="relink(${si}, this.value)" title="The sheet may have been renamed in the Excel file">
+        <option value="">Re-link to sheet…</option>
+        ${newSheets.map(([ns, ni]) => `<option value="${ni}">${esc(ns.source_sheet)}</option>`).join('')}
+      </select>` : '';
+    return `
+    <div class="sheet ${S.open.has(s.source_sheet) ? 'open' : ''} ${s.include && !missing ? '' : 'excluded'} ${missing ? 'missing' : ''}">
+      <div class="sheet-head">
+        <input type="checkbox" ${s.include ? 'checked' : ''} ${missing ? 'disabled' : ''} onchange="setSheet(${si}, 'include', this.checked)" title="Load this sheet" />
+        <span class="sheet-src">${esc(s.source_sheet)}</span> ${badge(s.status)}
+        <span class="arrow">→</span>
+        <input type="text" class="tbl mono ${IDENT.test(s.table_name) ? '' : 'invalid'}" value="${esc(s.table_name)}"
+          onchange="setSheet(${si}, 'table_name', this.value)" oninput="validateIdentInput(this)" title="PostgreSQL table name" />
+        <span class="muted">${missing ? '' : `${fmt(s.rows)} rows · ${s.columns.filter(c => c.include && c.status !== 'missing').length}/${s.columns.length} columns`}</span>
+        ${relink}
+        <button class="toggle" onclick="toggleSheet(${si})">${S.open.has(s.source_sheet) ? 'Hide columns ▲' : 'Edit columns ▼'}</button>
+      </div>
+      <div class="sheet-body">${S.open.has(s.source_sheet) ? columnsTable(s, si) : ''}</div>
+    </div>`;
+  }).join('');
+}
+
+function columnsTable(s, si) {
+  return `<table>
+    <thead><tr><th>Load</th><th>Excel column</th><th>PostgreSQL column</th><th>Type</th><th title="Primary key">PK</th><th>Not null</th><th>Sample</th><th>Nulls</th></tr></thead>
+    <tbody>${s.columns.map((c, ci) => {
+      const missing = c.status === 'missing';
+      const typeOk = TYPE_RE.test(String(c.type || '').trim());
+      const typeHint = c.inferred_type && c.inferred_type !== c.type ? ` title="Data looks like ${esc(c.inferred_type)}"` : '';
+      return `<tr class="${missing ? 'col-missing' : ''} ${c.include ? '' : 'col-off'}">
+        <td><input type="checkbox" ${c.include ? 'checked' : ''} ${missing ? 'disabled' : ''} onchange="setCol(${si}, ${ci}, 'include', this.checked)" /></td>
+        <td>${esc(c.source)} ${badge(c.status)}</td>
+        <td><input type="text" class="mono ${IDENT.test(c.target) ? '' : 'invalid'}" value="${esc(c.target)}" onchange="setCol(${si}, ${ci}, 'target', this.value)" oninput="validateIdentInput(this)" /></td>
+        <td><input type="text" class="type-in ${typeOk ? '' : 'invalid'}" list="pg-types" value="${esc(c.type)}"${typeHint} onchange="setCol(${si}, ${ci}, 'type', this.value.toUpperCase())" /></td>
+        <td><input type="checkbox" ${c.primary_key ? 'checked' : ''} onchange="setCol(${si}, ${ci}, 'primary_key', this.checked)" /></td>
+        <td><input type="checkbox" ${c.not_null || c.primary_key ? 'checked' : ''} ${c.primary_key ? 'disabled' : ''} onchange="setCol(${si}, ${ci}, 'not_null', this.checked)" /></td>
+        <td class="sample" title="${esc((c.sample || []).join(' | '))}">${esc((c.sample || []).join(', '))}</td>
+        <td class="muted">${c.null_pct == null ? '—' : c.null_pct + '%'}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+function validateIdentInput(el) { el.classList.toggle('invalid', !IDENT.test(el.value)); }
+function setSheet(si, field, value) { S.sheets[si][field] = value; renderSheets(); persist(); }
+function setCol(si, ci, field, value) { S.sheets[si].columns[ci][field] = value; renderSheets(); persist(); }
+function toggleSheet(si) {
+  const n = S.sheets[si].source_sheet;
+  S.open.has(n) ? S.open.delete(n) : S.open.add(n);
+  renderSheets(); persist();
+}
+function toggleAll(open) { S.open = new Set(open ? S.sheets.map(s => s.source_sheet) : []); renderSheets(); persist(); }
+
+function autoName() {
+  if (!confirm('Replace all table and column names with auto-generated snake_case names?')) return;
+  S.sheets.forEach(s => {
+    s.table_name = toIdentifier(s.source_sheet, 'sheet');
+    const seen = {};
+    s.columns.forEach(c => {
+      let n = toIdentifier(c.source);
+      seen[n] = (seen[n] || 0) + 1;
+      if (seen[n] > 1) n = `${n.slice(0, 59)}_${seen[n]}`;
+      c.target = n;
+    });
+  });
+  renderSheets(); persist();
+}
+
+// A saved sheet was renamed in Excel: move its names/types onto the new sheet
+function relink(missingIdx, newIdx) {
+  if (newIdx === '') return;
+  const old = S.sheets[missingIdx], fresh = S.sheets[Number(newIdx)];
+  const oldCols = Object.fromEntries(old.columns.map(c => [c.source, c]));
+  fresh.columns = fresh.columns.map(c => {
+    const oc = oldCols[c.source];
+    return oc ? { ...c, target: oc.target, type: oc.type, include: oc.include, primary_key: oc.primary_key, not_null: oc.not_null, status: 'matched' } : c;
+  });
+  Object.assign(fresh, { table_name: old.table_name, include: old.include, status: 'matched' });
+  S.sheets.splice(missingIdx, 1);
+  renderAll(); persist();
+  toast(`Re-linked: "${fresh.source_sheet}" now loads into ${fresh.table_name}.`, 'success');
+}
+
+// ── Save / preview / load ───────────────────────────────────────────
+function payload() {
+  return {
+    project_id: S.projectId, name: val('m-name').trim(), source_filename: S.filename,
+    target_schema: val('m-schema').trim(), load_mode: val('m-mode'), upload_token: S.uploadToken, sheets: S.sheets,
+  };
+}
+
+function showErrors(list, title) {
+  const el = document.getElementById('errors');
+  if (!list || !list.length) { el.classList.add('hide'); return; }
+  el.innerHTML = `<strong>${esc(title || 'Please fix the following:')}</strong><ul>${list.map(e => `<li>${esc(e)}</li>`).join('')}</ul>`;
+  el.classList.remove('hide');
+}
+
+async function saveMapping() {
+  const p = payload();
+  if (!p.name) { toast('Give the mapping a name.', 'error'); document.getElementById('m-name').focus(); return; }
+  try {
+    const res = S.mappingId
+      ? await api('PUT', `/pgload/mappings/${encodeURIComponent(S.mappingId)}`, p)
+      : await api('POST', '/pgload/mappings', p);
+    S.mappingId = res.data.mapping_id;
+    showErrors([]);
+    await loadMappings();
+    renderAll(); loadHistory(); persist();
+    toast('Mapping saved — upload an updated Excel any time to re-apply it.', 'success');
+  } catch (e) { showErrors(e.list, e.message); if (!e.list.length) toast(e.message, 'error'); }
+}
+
+let previewForLoad = false;
+async function openPreview(forLoad) {
+  previewForLoad = forLoad;
+  if (forLoad && !S.uploadToken) { toast('Upload the Excel file first.', 'error'); return; }
+  try {
+    const res = await api('POST', '/pgload/preview', payload());
+    showErrors([]);
+    const mode = val('m-mode');
+    const existing = res.tables.filter(t => t.exists);
+    let warn = '';
+    if (existing.length && mode === 'recreate') {
+      warn = `<div class="warn-box"><strong>These tables already exist and will be DROPPED and re-created:</strong><br/>${existing.map(t => `${esc(t.table)} (~${fmt(t.approx_rows)} rows)`).join('<br/>')}</div>`;
+    } else if (existing.length && mode === 'truncate') {
+      warn = `<div class="warn-box"><strong>Existing rows will be deleted</strong> from: ${existing.map(t => esc(t.table)).join(', ')}</div>`;
+    } else if (existing.length) {
+      warn = `<div class="warn-box">Rows will be appended to existing tables: ${existing.map(t => esc(t.table)).join(', ')}</div>`;
+    }
+    document.getElementById('preview-title').textContent = forLoad ? 'Confirm load' : 'SQL preview';
+    document.getElementById('preview-warn').innerHTML = warn;
+    document.getElementById('preview-sql').textContent = res.sql;
+    document.getElementById('confirm-load-btn').classList.toggle('hide', !forLoad);
+    document.getElementById('preview-modal').classList.remove('hide');
+  } catch (e) { showErrors(e.list, e.message); if (!e.list.length) toast(e.message, 'error'); }
+}
+function closePreview() { document.getElementById('preview-modal').classList.add('hide'); }
+async function copySql() {
+  try { await navigator.clipboard.writeText(document.getElementById('preview-sql').textContent); toast('SQL copied.', 'success'); }
+  catch (_) { toast('Copy failed — select the text manually.', 'error'); }
+}
+
+async function startLoad() {
+  const p = payload();
+  if (!p.name) { closePreview(); toast('Give the mapping a name so it can be re-used for updated files.', 'error'); return; }
+  const btn = document.getElementById('confirm-load-btn');
+  btn.disabled = true;
+  try {
+    const res = await api('POST', '/pgload/loads', { ...p, mapping_id: S.mappingId || '', save_mapping: true });
+    closePreview();
+    S.mappingId = res.mapping_id;
+    S.loadId = res.load_id;
+    persist();
+    loadMappings();
+    renderAll();
+    toast('Load started in the background.', 'success');
+    pollLoad();
+  } catch (e) { closePreview(); showErrors(e.list, e.message); if (!e.list.length) toast(e.message, 'error'); }
+  finally { btn.disabled = false; }
+}
+
+function setStatus(html) {
+  const el = document.getElementById('load-status');
+  el.innerHTML = html || '';
+  el.classList.toggle('hide', !html);
+}
+
+async function pollLoad() {
+  clearTimeout(S.pollTimer);
+  if (!S.loadId) return;
+  let load;
+  try { load = (await api('GET', `/pgload/loads/${encodeURIComponent(S.loadId)}?${pq()}`)).data; }
+  catch (e) {
+    if (/not found/i.test(e.message)) { S.loadId = null; persist(); setStatus(''); return; }
+    S.pollTimer = setTimeout(pollLoad, 4000); return;
+  }
+  if (load.status === 'queued' || load.status === 'running') {
+    document.getElementById('load-btn').disabled = true;
+    setStatus(`<span class="spin"></span> ${load.status === 'queued' ? 'Queued' : 'Loading'} into <span class="mono">${esc(load.target_schema)}</span>…`);
+    S.pollTimer = setTimeout(pollLoad, 2000);
+    return;
+  }
+  document.getElementById('load-btn').disabled = false;
+  renderLoadResult(load);
+  loadMappings(); loadHistory();
+}
+
+function renderLoadResult(load) {
+  if (load.status === 'failed') {
+    setStatus(`<span class="badge b-failed">failed</span> ${esc(load.error)}`);
+  } else {
+    const t = load.summary?.totals || {};
+    setStatus(`<span class="badge b-succeeded">succeeded</span> ${fmt(t.rows)} rows into ${t.tables} table(s) · finished ${when(load.finished_at)}${t.conversion_errors ? ` · <strong style="color:var(--warning)">${fmt(t.conversion_errors)} values could not be converted (loaded as NULL)</strong>` : ''}`);
+  }
+  const sheets = load.summary?.sheets || [];
+  document.getElementById('load-result').innerHTML = sheets.length ? `
+    <table class="result-table" style="margin-top:.75rem">
+      <thead><tr><th>Sheet</th><th>Table</th><th>Rows</th><th>Columns</th><th>Conversion issues (set to NULL)</th></tr></thead>
+      <tbody>${sheets.map(r => `<tr>
+        <td>${esc(r.sheet)}</td><td class="mono">${esc(r.table)}</td><td>${fmt(r.rows_loaded)}</td><td>${r.columns}</td>
+        <td>${r.conversion_errors.length ? r.conversion_errors.map(e =>
+          `<div><strong>${esc(e.column)}</strong> (${esc(e.type)}): ${fmt(e.count)} — <span class="ex">${e.examples.map(x => `r${x.row}: "${esc(x.value)}"`).join(', ')}</span></div>`).join('') : '<span class="muted">none</span>'}
+          ${r.skipped_missing_columns.length ? `<div class="muted">Not in file: ${esc(r.skipped_missing_columns.join(', '))}</div>` : ''}</td>
+      </tr>`).join('')}</tbody>
+    </table>` : '';
+}
+
+async function loadHistory() {
+  if (!S.mappingId) return;
+  try {
+    const loads = (await api('GET', `/pgload/mappings/${encodeURIComponent(S.mappingId)}/loads?${pq()}`)).data || [];
+    document.getElementById('history').innerHTML = loads.length ? loads.map(l => `
+      <div class="history-item" onclick="showLoad('${esc(l.load_id)}')">
+        <span class="badge b-${esc(l.status)}">${esc(l.status)}</span>
+        <span>${when(l.created_at)}</span>
+        <span class="muted">${esc(l.mode)} · ${esc(l.source_filename)}${l.totals ? ` · ${fmt(l.totals.rows)} rows` : ''}</span>
+      </div>`).join('') : '<div class="muted">No loads yet.</div>';
+  } catch (_) {}
+}
+
+async function showLoad(id) {
+  S.loadId = id; persist();
+  pollLoad();
+}
+
+// ── Init ────────────────────────────────────────────────────────────
+(async () => {
+  await resolveProject();
+  const restored = restore();
+  await loadMappings();
+  renderAll();
+  if (restored && S.mappingId) loadHistory();
+  if (S.loadId) pollLoad();
+})();
+</script>
+</body>
+</html>

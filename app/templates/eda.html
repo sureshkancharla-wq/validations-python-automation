@@ -184,6 +184,7 @@
     <a href="/" class="nav-page-tab">Data Validation</a>
     <a href="/sap-rules" class="nav-page-tab">SAP Rules</a>
     <a href="/data-profiling" class="nav-page-tab active">Data Profiling</a>
+    <a href="/excel-to-postgres" class="nav-page-tab">Excel → PostgreSQL</a>
     <a href="/validate" class="nav-page-tab">Run Validation</a>
   </nav>
   <div class="nav-divider"></div>
@@ -307,8 +308,8 @@
 'use strict';
 
 const S = { file: null, profile: null, prompt: null, active: null, selected: new Set(), historyId: null, history: [] };
-const PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
-const PQ = 'project_id=' + encodeURIComponent(PROJECT_ID);
+let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
+let PQ = 'project_id=' + encodeURIComponent(PROJECT_ID);
 
 function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -630,12 +631,18 @@ function sendToRules() {
 
 // ── Domains for the "send" target + active project ─────────────────────────────────
 (async () => {
-  loadHistory();
   try {
     const projects = (await (await fetch('/rules/projects')).json()).data || [];
     const p = projects.find(x => x.project_id === PROJECT_ID) || projects[0];
+    if (p && p.project_id !== PROJECT_ID) {
+      // Stored project was deleted — fall back to an existing one
+      PROJECT_ID = p.project_id;
+      PQ = 'project_id=' + encodeURIComponent(PROJECT_ID);
+      localStorage.setItem('sapActiveProject', PROJECT_ID);
+    }
     document.getElementById('project-chip').textContent = 'Project: ' + (p?.name || '—');
   } catch (_) {}
+  loadHistory();
   try {
     const r = await (await fetch('/rules/domains?' + PQ)).json();
     const sel = document.getElementById('domain');

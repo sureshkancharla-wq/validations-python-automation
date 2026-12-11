@@ -17,7 +17,7 @@ RULES_STORE_FILE = DATA_DIR / "rules_store.json"
 # PostgreSQL connection URL for SAP Rules (loaded from .env)
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    "postgresql://postgres:pass@localhost:5432/dgh",
+    "postgresql://postgres:viru@localhost:5432/dhg",
 )
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # 200 MB

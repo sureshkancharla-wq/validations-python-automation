@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import io
 import re
+import zipfile
 from datetime import date, datetime
 from typing import Any
 
@@ -203,6 +205,8 @@ def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] |
             frames = pd.read_excel(io.BytesIO(content), sheet_name=None, engine="calamine", dtype=object)
         except Exception:
             frames = pd.read_excel(io.BytesIO(content), sheet_name=None, dtype=object)
+        if lower.endswith(".xlsx"):
+            _restore_excel_errors(content, frames)
     elif lower.endswith(".csv"):
         # keep_default_na=False so placeholders like "N/A"/"NULL" stay visible to the quality checks
         frames = {"Sheet1": pd.read_csv(io.BytesIO(content), dtype=str, keep_default_na=False, na_values=[""])}
@@ -235,6 +239,48 @@ def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] |
         "sheets": sheets,
         "quality": {"summary": eda_quality.summarize(findings), "findings": findings},
     }
+
+
+_ERROR_CELL = re.compile(r'<c\b[^>]*?\br="([A-Z]+)(\d+)"[^>]*?\bt="e"[^>]*>.*?<v>([^<]*)</v>', re.S)
+_ERROR_CELL_ALT = re.compile(r'<c\b[^>]*?\bt="e"[^>]*?\br="([A-Z]+)(\d+)"[^>]*>.*?<v>([^<]*)</v>', re.S)
+
+
+def _col_index(letters: str) -> int:
+    n = 0
+    for ch in letters:
+        n = n * 26 + (ord(ch) - 64)
+    return n - 1
+
+
+def _attr(tag: str, name: str) -> str:
+    m = re.search(rf'\s{re.escape(name)}="([^"]*)"', tag)
+    return m.group(1) if m else ""
+
+
+def _restore_excel_errors(content: bytes, frames: dict[str, pd.DataFrame]) -> None:
+    """Excel readers turn error cells (#N/A, #REF!, …) into blanks; put the error text back so it gets reported."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            wb_xml = z.read("xl/workbook.xml").decode("utf-8", "ignore")
+            rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8", "ignore")
+            targets = {_attr(tag, "Id"): _attr(tag, "Target") for tag in re.findall(r"<Relationship\b[^>]*>", rels)}
+            sheets = [(_attr(tag, "name"), _attr(tag, "r:id")) for tag in re.findall(r"<sheet\b[^>]*>", wb_xml)]
+            for name, rid in sheets:
+                df = frames.get(html.unescape(name))
+                target = targets.get(rid, "")
+                if df is None or not target:
+                    continue
+                path = target.lstrip("/") if target.startswith("/") else f"xl/{target}"
+                xml = z.read(path).decode("utf-8", "ignore")
+                if 't="e"' not in xml:
+                    continue
+                for rx in (_ERROR_CELL, _ERROR_CELL_ALT):
+                    for col_letters, row_no, value in rx.findall(xml):
+                        r, c = int(row_no) - 2, _col_index(col_letters)  # row 1 is the header
+                        if 0 <= r < len(df) and 0 <= c < df.shape[1] and pd.isna(df.iat[r, c]):
+                            df.iat[r, c] = html.unescape(value)
+    except (KeyError, zipfile.BadZipFile):
+        return
 
 
 def prompt_header(profile: dict[str, Any]) -> str:
