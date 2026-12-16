@@ -2,6 +2,7 @@
 __pycache__/
 data/uploads/
 data/outputs/
+.upload_chunks/
 *.pyc
 *.xlsx
 venv/

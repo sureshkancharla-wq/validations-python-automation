@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import uuid
 from pathlib import Path
 
@@ -33,45 +34,49 @@ def _save_store(store: dict[str, dict]) -> None:
         json.dump(store, f, indent=2, ensure_ascii=False)
 
 
-def save_uploaded_file(filename: str, content: bytes) -> FileMetadata:
+def save_uploaded_file(filename: str, source_path: Path) -> FileMetadata:
     """Save an uploaded file to disk and extract metadata."""
     safe_name = _sanitize_filename(filename)
     file_id = str(uuid.uuid4())
     stored_name = f"{file_id}_{safe_name}"
     stored_path = UPLOAD_DIR / stored_name
-    stored_path.write_bytes(content)
+    shutil.move(str(source_path), str(stored_path))
 
-    # Extract sheet-level metadata
-    wb = openpyxl.load_workbook(stored_path, read_only=True, data_only=True)
-    sheet_names = wb.sheetnames
-    row_counts: dict[str, int] = {}
-    column_counts: dict[str, int] = {}
-    column_names: dict[str, list[str]] = {}
-    for sn in sheet_names:
-        ws = wb[sn]
-        row_counts[sn] = ws.max_row or 0
-        column_counts[sn] = ws.max_column or 0
-        # Read header row (first row) to get column names
-        header_row = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ())
-        column_names[sn] = [str(c).strip() for c in header_row if c is not None]
-    wb.close()
+    try:
+        # Extract sheet-level metadata
+        wb = openpyxl.load_workbook(stored_path, read_only=True, data_only=True)
+        try:
+            sheet_names = wb.sheetnames
+            row_counts: dict[str, int] = {}
+            column_counts: dict[str, int] = {}
+            column_names: dict[str, list[str]] = {}
+            for sn in sheet_names:
+                ws = wb[sn]
+                row_counts[sn] = ws.max_row or 0
+                column_counts[sn] = ws.max_column or 0
+                header_row = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ())
+                column_names[sn] = [str(c).strip() for c in header_row if c is not None]
+        finally:
+            wb.close()
 
-    meta = FileMetadata(
-        file_id=file_id,
-        original_filename=safe_name,
-        stored_path=str(stored_path.relative_to(UPLOAD_DIR.parent.parent)),
-        file_size_bytes=len(content),
-        sheet_names=sheet_names,
-        row_counts=row_counts,
-        column_counts=column_counts,
-        column_names=column_names,
-    )
+        meta = FileMetadata(
+            file_id=file_id,
+            original_filename=safe_name,
+            stored_path=str(stored_path.relative_to(UPLOAD_DIR.parent.parent)),
+            file_size_bytes=stored_path.stat().st_size,
+            sheet_names=sheet_names,
+            row_counts=row_counts,
+            column_counts=column_counts,
+            column_names=column_names,
+        )
 
-    # Persist
-    store = _load_store()
-    store[file_id] = meta.model_dump()
-    _save_store(store)
-    return meta
+        store = _load_store()
+        store[file_id] = meta.model_dump()
+        _save_store(store)
+        return meta
+    except Exception:
+        stored_path.unlink(missing_ok=True)
+        raise
 
 
 def get_all_metadata() -> list[FileMetadata]:

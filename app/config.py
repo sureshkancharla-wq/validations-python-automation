@@ -10,6 +10,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 BASE_DIR = Path(__file__).resolve().parent.parent  # project root (Data_Validation/)
 DATA_DIR = BASE_DIR / "data"
 UPLOAD_DIR = DATA_DIR / "uploads"
+UPLOAD_CHUNK_DIR = BASE_DIR / ".upload_chunks"
 OUTPUT_DIR = DATA_DIR / "outputs"
 METADATA_FILE = DATA_DIR / "metadata_store.json"
 RULES_STORE_FILE = DATA_DIR / "rules_store.json"
@@ -55,5 +56,5 @@ AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 S3_BUCKET_NAME = os.getenv("S3_BUCKET_NAME", "")
 
 # Ensure directories exist
-for _d in (UPLOAD_DIR, OUTPUT_DIR):
+for _d in (UPLOAD_DIR, UPLOAD_CHUNK_DIR, OUTPUT_DIR):
     _d.mkdir(parents=True, exist_ok=True)

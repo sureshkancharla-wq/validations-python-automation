@@ -28,6 +28,12 @@ class UploadResponse(BaseModel):
     data: FileMetadata | list[FileMetadata]
 
 
+class UploadChunkCompleteRequest(BaseModel):
+    upload_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    filename: str
+    total_chunks: int = Field(gt=0, le=100_000)
+
+
 class FileListResponse(BaseModel):
     status: str = "success"
     data: list[FileMetadata]
