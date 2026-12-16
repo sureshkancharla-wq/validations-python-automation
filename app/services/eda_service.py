@@ -162,11 +162,30 @@ def _profile_sheet(
     dup_rows = int(df.duplicated().sum()) if rows else 0
 
     findings: list[dict[str, Any]] = []
+    code_like_fields: set[str] = set()
     for c, prof in zip(kept, columns):
         col_findings, col_meta = eda_quality.column_findings(name, prof["name"], df[c])
         column_meta[(name, prof["name"])] = col_meta
         prof["issues"] = [f"{f['issue']} ({f['count']})" for f in col_findings]
+        if col_meta["code_like"]:
+            code_like_fields.add(prof["name"])
         findings.extend(col_findings)
+
+    key_columns, key_source, missing_key_fields = eda_quality.primary_key_columns(
+        name, df, code_like_fields,
+    )
+    key_findings, duplicate_key_rows, duplicate_keys = eda_quality.duplicate_key_findings(
+        name, df, key_columns, sap_table_key=key_source == "SAP table definition",
+    )
+    if key_findings:
+        for finding in key_findings:
+            key_issue = f"{finding['issue']} ({finding['count']:,} rows)"
+            for prof in columns:
+                if prof["name"] in finding["column"].split(" + "):
+                    prof["issues"].append(key_issue)
+                    prof["is_key_column"] = True
+        findings.extend(key_findings)
+
     findings.extend(eda_quality.row_findings(name, df))
 
     scope_note = ""
@@ -183,9 +202,14 @@ def _profile_sheet(
         "rows": rows,
         "column_count": len(columns),
         "duplicate_rows": dup_rows,
+        "duplicate_key_rows": duplicate_key_rows,
+        "duplicate_keys": duplicate_keys,
         "finding_count": len(findings),
         "empty_columns": [c["name"] for c in columns if c["type"] == "empty"],
         "mandatory_columns": [c["name"] for c in columns if c["mandatory_marker"]],
+        "primary_key_columns": key_columns,
+        "primary_key_source": key_source,
+        "primary_key_missing_fields": missing_key_fields,
         "unique_key_candidates": [c["name"] for c in columns
                                   if c["is_unique"] and c["non_null"] == rows and rows > 1
                                   and c["type"] in ("code", "numeric code", "integer")],

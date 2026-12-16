@@ -37,6 +37,37 @@ _DATE_FORMATS: list[tuple[str, re.Pattern[str], list[str]]] = [
     ("DD/MM/YY", re.compile(r"^\d{1,2}/\d{1,2}/\d{2}$"), ["%d/%m/%y", "%m/%d/%y"]),
 ]
 
+_SAP_TABLE_PRIMARY_KEYS = {
+    "MARA": ("MATNR",),
+    "MARC": ("MATNR", "WERKS"),
+    "MARD": ("MATNR", "WERKS", "LGORT"),
+    "MARM": ("MATNR", "MEINH"),
+    "MAKT": ("MATNR", "SPRAS"),
+    "MVKE": ("MATNR", "VKORG", "VTWEG"),
+    "MBEW": ("MATNR", "BWKEY", "BWTAR"),
+    "MLAN": ("MATNR", "ALAND"),
+    "KNA1": ("KUNNR",),
+    "LFA1": ("LIFNR",),
+    "EKKO": ("EBELN",),
+    "EKPO": ("EBELN", "EBELP"),
+    "VBAK": ("VBELN",),
+    "VBAP": ("VBELN", "POSNR"),
+    "LIKP": ("VBELN",),
+    "LIPS": ("VBELN", "POSNR"),
+    "T001": ("BUKRS",),
+    "T001W": ("WERKS",),
+    "T001L": ("WERKS", "LGORT"),
+    "BKPF": ("BUKRS", "BELNR", "GJAHR"),
+    "BSEG": ("BUKRS", "BELNR", "GJAHR", "BUZEI"),
+    "EINA": ("INFNR",),
+    "EINE": ("INFNR", "EKORG", "ESOKZ", "WERKS"),
+    "MAST": ("MATNR", "WERKS", "STLAN", "STLNR", "STLAL"),
+}
+_SAP_OBJECT_KEY_FIELDS = (
+    "MATNR", "KUNNR", "LIFNR", "VBELN", "EBELN", "BELNR", "AUFNR", "ANLN1",
+    "EQUNR", "PERNR", "PRUEFLOS", "INFNR", "MBLNR",
+)
+
 
 def shape(value: str) -> str:
     """Character-class signature: digits→9, upper→A, lower→a, others kept."""
@@ -286,14 +317,8 @@ def _anomalies(
     valid: pd.Series, vstrip: pd.Series, m_plain: pd.Series, m_thousands: pd.Series,
     dates: pd.Series, date_text: pd.Series, distinct: int, code_like: bool, reported: set[Any],
 ) -> None:
-    """Statistical anomalies: outliers, unexpected signs, odd dates, rare values, duplicates in keys."""
+    """Statistical anomalies: outliers, unexpected signs, odd dates and rare values."""
     n = len(s)
-
-    # Duplicate keys: a column that is almost unique is very likely an identifier
-    if code_like and n >= 20 and 0.97 <= distinct / n < 1:
-        dup = display_vals[display_vals.duplicated(keep=False)]
-        col.add("Anomaly", f"Duplicate values in a near-unique (key-like) column — {distinct:,} distinct of {n:,}",
-                "high", s.loc[dup.index], "Make the key unique: merge or correct duplicate records")
 
     if family == "number":
         parsed = pd.concat([
@@ -377,6 +402,110 @@ def row_findings(sheet: str, df: pd.DataFrame) -> list[dict[str, Any]]:
 
 def _norm_name(name: Any) -> str:
     return re.sub(r"[\s*_\-.]+", "", str(name)).casefold()
+
+
+def primary_key_columns(
+    sheet: str, df: pd.DataFrame, code_like_fields: set[str],
+) -> tuple[list[str], str, list[str]]:
+    """Return detected key columns, detection source, and missing SAP key fields."""
+    field_map = {
+        re.sub(r"[^A-Z0-9]", "", str(column).upper()): str(column)
+        for column in df.columns
+    }
+    table_names = re.findall(r"[A-Z0-9]+", sheet.upper())
+    table_name = next((name for name in table_names if name in _SAP_TABLE_PRIMARY_KEYS), "")
+    expected = _SAP_TABLE_PRIMARY_KEYS.get(table_name)
+    if expected:
+        key_fields = (("MANDT",) if "MANDT" in field_map else ()) + expected
+        missing = [field for field in key_fields if field not in field_map]
+        present = [field_map[field] for field in key_fields if field in field_map]
+        return (present if not missing else [], "SAP table definition", missing)
+
+    candidates = [
+        field_map[field] for field in _SAP_OBJECT_KEY_FIELDS if field in field_map
+    ]
+    for field in sorted(code_like_fields, key=str.casefold):
+        actual_name = field_map.get(re.sub(r"[^A-Z0-9]", "", field.upper()))
+        if actual_name is None or actual_name in candidates:
+            continue
+        values = df[actual_name].dropna()
+        distinct = int(values.nunique())
+        if len(values) and 0.97 <= distinct / len(values) < 1:
+            candidates.append(actual_name)
+    return candidates, "SAP key-field heuristic" if candidates else "", []
+
+
+def duplicate_key_findings(
+    sheet: str, df: pd.DataFrame, key_columns: list[str], sap_table_key: bool = True,
+) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
+    """Report duplicate key values and return the number of affected rows."""
+    key_groups = [key_columns] if sap_table_key else [[column] for column in key_columns]
+    findings: list[dict[str, Any]] = []
+    affected_rows: set[int] = set()
+    duplicate_keys_report: list[dict[str, Any]] = []
+
+    for fields in key_groups:
+        key_data = df[fields]
+        complete = key_data.notna().all(axis=1)
+        duplicate_mask = complete & key_data.duplicated(keep=False)
+        if not duplicate_mask.any():
+            continue
+
+        duplicate_keys = key_data.loc[duplicate_mask]
+        duplicate_groups = int(duplicate_keys.drop_duplicates().shape[0])
+        key_label = " + ".join(fields)
+        grouped_rows: dict[tuple[Any, ...], list[int]] = {}
+        for index, row in duplicate_keys.iterrows():
+            key = tuple(row[field] for field in fields)
+            grouped_rows.setdefault(key, []).append(int(index) + _EXCEL_HEADER_OFFSET)
+        for key, rows in grouped_rows.items():
+            key_values = [
+                f"{field}={_key_display(value)}" for field, value in zip(fields, key)
+            ]
+            duplicate_keys_report.append({
+                "fields": fields,
+                "key": " | ".join(key_values) if len(fields) > 1 else key_values[0].split("=", 1)[1],
+                "count": len(rows),
+                "rows": rows[:50],
+                "rows_truncated": len(rows) > 50,
+            })
+
+        if len(fields) == 1:
+            values = duplicate_keys.iloc[:, 0].map(_display)
+            prefix = "Duplicate values" if sap_table_key else "Potential duplicate values"
+            issue = (
+                f"{prefix} in key field {key_label}: "
+                f"{int(duplicate_mask.sum()):,} rows across {duplicate_groups:,} duplicate value(s)"
+            )
+            fix = (
+                "Correct duplicates or confirm this field is part of a composite SAP key"
+                if sap_table_key else "Confirm the field's table-specific key scope before correcting duplicates"
+            )
+        else:
+            values = duplicate_keys.apply(
+                lambda row: ", ".join(f"{column}={_display(row[column])}" for column in fields),
+                axis=1,
+            )
+            issue = (
+                f"Duplicate SAP key ({key_label}): "
+                f"{int(duplicate_mask.sum()):,} rows across {duplicate_groups:,} duplicate key(s)"
+            )
+            fix = "Correct or remove duplicate records so the full SAP primary key is unique"
+
+        collector = _Collector(sheet, key_label, len(key_data))
+        collector.add("Duplicate key", issue, "high" if sap_table_key else "medium", values, fix)
+        findings.extend(collector.findings)
+        affected_rows.update(int(index) for index in duplicate_mask[duplicate_mask].index)
+
+    return findings, len(affected_rows), duplicate_keys_report
+
+
+def _key_display(value: Any) -> str:
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e15:
+        return str(int(value))
+    if isinstance(value, (datetime, pd.Timestamp)):
+        return pd.Timestamp(value).strftime("%Y-%m-%d") if pd.Timestamp(value) == pd.Timestamp(value).normalize() else str(value)
+    return str(value)
 
 
 def _key_values(series: pd.Series) -> pd.Series:

@@ -341,7 +341,8 @@
     </h2>
     <div class="drop-zone" id="drop-zone">
       <p><strong>Drag &amp; drop</strong> Excel files here, or <u>click to browse</u></p>
-      <p style="font-size:.8rem;margin-top:.3rem;">Accepted: .xlsx, .xls &middot; Max 200 MB each</p>
+      <p style="font-size:.8rem;margin-top:.3rem;">Accepted: .xlsx, .xls &middot; Large files upload in 8 MB chunks</p>
+      <p id="upload-status" role="status" aria-live="polite" style="font-size:.8rem;margin-top:.5rem;"></p>
       <input type="file" id="file-input" multiple accept=".xlsx,.xls" />
     </div>
   </section>
@@ -504,31 +505,74 @@
   /* ── Upload ───────────────────────────────────── */
   const dropZone  = $("#drop-zone");
   const fileInput = $("#file-input");
+  const uploadStatus = $("#upload-status");
+  const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
+  let uploadInProgress = false;
 
-  dropZone.addEventListener("click", () => fileInput.click());
+  dropZone.addEventListener("click", () => { if (!uploadInProgress) fileInput.click(); });
   dropZone.addEventListener("dragover",  e => { e.preventDefault(); dropZone.classList.add("drag-over"); });
   dropZone.addEventListener("dragleave", () => dropZone.classList.remove("drag-over"));
   dropZone.addEventListener("drop", e => {
     e.preventDefault();
     dropZone.classList.remove("drag-over");
-    handleFiles(e.dataTransfer.files);
+    if (!uploadInProgress) handleFiles(e.dataTransfer.files);
   });
-  fileInput.addEventListener("change", () => handleFiles(fileInput.files));
+  fileInput.addEventListener("change", () => {
+    handleFiles(fileInput.files).finally(() => { fileInput.value = ""; });
+  });
 
   async function handleFiles(fileList) {
-    if (!fileList.length) return;
-    const fd = new FormData();
-    for (const f of fileList) fd.append("files", f);
+    if (!fileList.length || uploadInProgress) return;
+    uploadInProgress = true;
+    fileInput.disabled = true;
 
     try {
-      const res = await fetch(API + "/files/upload", { method: "POST", body: fd });
-      if (!res.ok) { const e = await res.json(); throw new Error(e.detail || res.statusText); }
-      const json = await res.json();
+      for (let fileIndex = 0; fileIndex < fileList.length; fileIndex++) {
+        await uploadFileInChunks(fileList[fileIndex], fileIndex + 1, fileList.length);
+        await loadFiles();
+      }
       toast("File(s) uploaded successfully", "success");
-      loadFiles();
+      uploadStatus.textContent = "Upload complete.";
     } catch (err) {
       toast("Upload failed: " + err.message, "error");
+      uploadStatus.textContent = "Upload failed: " + err.message;
+    } finally {
+      uploadInProgress = false;
+      fileInput.disabled = false;
     }
+  }
+
+  async function uploadFileInChunks(file, fileNumber, fileCount) {
+    const totalChunks = Math.ceil(file.size / UPLOAD_CHUNK_BYTES);
+    if (!totalChunks) throw new Error(`"${file.name}" is empty.`);
+    const uploadId = crypto.randomUUID().replace(/-/g, "");
+
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * UPLOAD_CHUNK_BYTES;
+      const chunk = file.slice(start, Math.min(start + UPLOAD_CHUNK_BYTES, file.size));
+      const form = new FormData();
+      form.append("chunk", chunk, file.name);
+      form.append("upload_id", uploadId);
+      form.append("filename", file.name);
+      form.append("chunk_index", String(chunkIndex));
+      form.append("total_chunks", String(totalChunks));
+
+      const response = await fetch(API + "/files/upload/chunk", { method: "POST", body: form });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || response.statusText);
+
+      const percent = Math.floor(((chunkIndex + 1) / totalChunks) * 100);
+      uploadStatus.textContent =
+        `Uploading ${fileNumber}/${fileCount}: ${file.name} — ${percent}%`;
+    }
+
+    const response = await fetch(API + "/files/upload/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ upload_id: uploadId, filename: file.name, total_chunks: totalChunks }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || response.statusText);
   }
 
   /* ── File list ────────────────────────────────── */

@@ -169,6 +169,18 @@
     .ex .rn { color: var(--text-muted); }
     .fix { color: var(--success); font-size: .75rem; }
     .find-badge { display: inline-block; margin-left: .3rem; font-size: .62rem; font-weight: 700; background: var(--warning-pale); color: #8a4508; border-radius: 99px; padding: 0 .4rem; }
+    .key-duplicate-report { margin: .75rem 0 1rem; padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius); }
+    .key-duplicate-head { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: .6rem; }
+    .key-duplicate-head h4 { font-size: .82rem; }
+    .key-duplicate-head input { flex: 1; min-width: 180px; padding: .4rem .55rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: .8rem; }
+    .key-duplicate-wrap { max-height: 320px; overflow: auto; }
+    .key-duplicate-table { width: 100%; border-collapse: collapse; font-size: .75rem; }
+    .key-duplicate-table th, .key-duplicate-table td { padding: .4rem .5rem; border-bottom: 1px solid var(--border-light); text-align: left; vertical-align: top; }
+    .key-duplicate-table th { position: sticky; top: 0; background: var(--surface); }
+    .key-duplicate-id { font-family: var(--mono); overflow-wrap: anywhere; }
+    .key-duplicate-pages { display: flex; justify-content: flex-end; align-items: center; gap: .5rem; margin-top: .55rem; }
+    .key-duplicate-pages button { padding: .25rem .55rem; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); cursor: pointer; }
+    .key-duplicate-pages button:disabled { opacity: .5; cursor: default; }
   </style>
 </head>
 <body>
@@ -240,6 +252,7 @@
         <div class="card-head"><h3 id="sheet-title">Columns</h3></div>
         <div class="card-body">
           <div class="sheet-flags" id="sheet-flags"></div>
+          <div class="key-duplicate-report hide" id="key-duplicate-report"></div>
           <div class="tbl-wrap">
             <table>
               <thead><tr>
@@ -444,6 +457,7 @@ function renderKpis() {
     ['Empty Columns', cols.filter(c => c.type === 'empty').length],
     ['Columns w/ Issues', cols.filter(c => (c.issues || []).length).length],
     ['Duplicate Rows', fmt(p.sheets.reduce((a, s) => a + s.duplicate_rows, 0))],
+    ['Duplicate Key Rows', fmt(p.sheets.reduce((a, s) => a + (s.duplicate_key_rows || 0), 0))],
     ['Normalization Findings', p.quality ? p.quality.summary.findings : '—'],
     ['High Severity', p.quality ? p.quality.summary.by_severity.high : '—'],
     ['Anomalies', p.quality ? (p.quality.summary.by_category['Anomaly'] || 0) : '—'],
@@ -482,10 +496,22 @@ function renderSheet() {
   const flags = [];
   if (s.tab_color) flags.push(`<span class="flag">Tab color: ${esc(s.tab_color)}</span>`);
   if (s.scope_note) flags.push(`<span class="flag warn">Scope note: ${esc(s.scope_note)}</span>`);
+  const keyColumns = s.primary_key_columns || [];
+  if (keyColumns.length) {
+    const keyLabel = s.primary_key_source === 'SAP table definition' ? 'SAP primary key' : 'Likely key fields';
+    const caveat = s.primary_key_source === 'SAP table definition' ? '' : ' — verify full SAP key';
+    const separator = s.primary_key_source === 'SAP table definition' ? ' + ' : ', ';
+    flags.push(`<span class="flag ${s.duplicate_key_rows ? 'warn' : 'ok'}" title="Duplicate values are reported in the anomaly report">${keyLabel}: ${esc(keyColumns.join(separator))}${caveat}</span>`);
+    flags.push(`<span class="flag ${s.duplicate_key_rows ? 'warn' : 'ok'}">Duplicate key rows: ${fmt(s.duplicate_key_rows || 0)}</span>`);
+  } else if ((s.primary_key_missing_fields || []).length) {
+    flags.push(`<span class="flag warn">Primary-key check skipped — missing: ${esc(s.primary_key_missing_fields.join(', '))}</span>`);
+  }
   if (s.unique_key_candidates.length) flags.push(`<span class="flag ok">Key candidates: ${esc(s.unique_key_candidates.join(', '))}</span>`);
   flags.push(`<span class="flag ${s.duplicate_rows ? 'warn' : 'ok'}">Duplicate rows: ${fmt(s.duplicate_rows)}</span>`);
   if (s.empty_columns.length) flags.push(`<span class="flag warn">Empty columns: ${s.empty_columns.length}</span>`);
   document.getElementById('sheet-flags').innerHTML = flags.join('');
+  keyDuplicatePage = 0;
+  renderKeyDuplicates();
 
   document.getElementById('col-body').innerHTML = s.columns.map(c => {
     const np = c.null_pct;
@@ -508,6 +534,67 @@ function renderSheet() {
       <td><ul class="checks">${(c.checks || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></td>
     </tr>`;
   }).join('');
+}
+
+let keyDuplicatePage = 0;
+const KEY_DUPLICATE_PAGE_SIZE = 100;
+
+function renderKeyDuplicates() {
+  const panel = document.getElementById('key-duplicate-report');
+  const s = S.profile?.sheets.find(x => x.name === S.active);
+  const duplicates = s?.duplicate_keys || [];
+  if (!duplicates.length) {
+    panel.classList.add('hide');
+    panel.innerHTML = '';
+    return;
+  }
+
+  const searchInput = document.getElementById('key-duplicate-search');
+  const restoreFocus = document.activeElement === searchInput;
+  const caret = restoreFocus ? searchInput.selectionStart : null;
+  panel.classList.remove('hide');
+  const search = searchInput?.value.trim().toLowerCase() || '';
+  const matches = duplicates.filter(d =>
+    !search || d.key.toLowerCase().includes(search) || d.fields.join(' ').toLowerCase().includes(search));
+  const pageCount = Math.max(1, Math.ceil(matches.length / KEY_DUPLICATE_PAGE_SIZE));
+  keyDuplicatePage = Math.min(keyDuplicatePage, pageCount - 1);
+  const start = keyDuplicatePage * KEY_DUPLICATE_PAGE_SIZE;
+  const visible = matches.slice(start, start + KEY_DUPLICATE_PAGE_SIZE);
+
+  panel.innerHTML = `
+    <div class="key-duplicate-head">
+      <h4>Duplicate IDs / keys — ${fmt(duplicates.length)} groups</h4>
+      <input id="key-duplicate-search" type="search" placeholder="Search duplicate IDs…" value="${esc(search)}" oninput="keyDuplicatePage=0;renderKeyDuplicates()" />
+    </div>
+    <div class="key-duplicate-wrap">
+      <table class="key-duplicate-table">
+        <thead><tr><th>Key field(s)</th><th>Duplicate ID / key</th><th>Count</th><th>Excel rows (up to 50)</th></tr></thead>
+        <tbody>${visible.map(d => `
+          <tr>
+            <td>${esc(d.fields.join(' + '))}</td>
+            <td class="key-duplicate-id">${esc(d.key)}</td>
+            <td>${fmt(d.count)}</td>
+            <td>${d.rows.map(row => `r${fmt(row)}`).join(', ')}${d.rows_truncated ? ', …' : ''}</td>
+          </tr>`).join('') || '<tr><td colspan="4">No duplicate IDs match this search.</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+    <div class="key-duplicate-pages">
+      <span class="muted">${matches.length ? `Showing ${fmt(start + 1)}–${fmt(Math.min(start + KEY_DUPLICATE_PAGE_SIZE, matches.length))} of ${fmt(matches.length)}` : 'No matches'}</span>
+      <button onclick="changeKeyDuplicatePage(-1)" ${keyDuplicatePage === 0 ? 'disabled' : ''}>Previous</button>
+      <span class="muted">${keyDuplicatePage + 1}/${pageCount}</span>
+      <button onclick="changeKeyDuplicatePage(1)" ${keyDuplicatePage + 1 >= pageCount ? 'disabled' : ''}>Next</button>
+    </div>`;
+  if (restoreFocus) {
+    const updatedSearch = document.getElementById('key-duplicate-search');
+    updatedSearch.focus();
+    updatedSearch.setSelectionRange(caret, caret);
+  }
+}
+
+function changeKeyDuplicatePage(offset) {
+  keyDuplicatePage += offset;
+  renderKeyDuplicates();
 }
 
 // ── Normalization & anomaly report ───────────────────────────────────
