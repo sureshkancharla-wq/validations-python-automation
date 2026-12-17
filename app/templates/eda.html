@@ -181,6 +181,16 @@
     .key-duplicate-pages { display: flex; justify-content: flex-end; align-items: center; gap: .5rem; margin-top: .55rem; }
     .key-duplicate-pages button { padding: .25rem .55rem; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); cursor: pointer; }
     .key-duplicate-pages button:disabled { opacity: .5; cursor: default; }
+    .detail-tabs { display: flex; gap: .35rem; margin-left: auto; }
+    .detail-tab { border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); border-radius: 6px; padding: .3rem .65rem; cursor: pointer; font: inherit; font-size: .76rem; }
+    .detail-tab.active { border-color: var(--sap-blue); background: var(--sap-blue-pale); color: var(--sap-blue); font-weight: 700; }
+    .duplicate-filter { display: grid; grid-template-columns: minmax(200px, 1fr) 2fr; gap: 1rem; align-items: start; }
+    .duplicate-filter label { display: block; font-size: .78rem; font-weight: 700; margin-bottom: .35rem; }
+    .duplicate-filter select[multiple] { width: 100%; min-height: 180px; }
+    .duplicate-filter-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .65rem; }
+    .duplicate-results { margin-top: 1rem; }
+    .duplicate-summary { margin-bottom: .6rem; }
+    @media (max-width: 700px) { .duplicate-filter { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -249,18 +259,47 @@
       </section>
 
       <section class="card">
-        <div class="card-head"><h3 id="sheet-title">Columns</h3></div>
+        <div class="card-head">
+          <h3 id="sheet-title">Columns</h3>
+          <div class="detail-tabs" role="tablist" aria-label="Sheet tools">
+            <button type="button" class="detail-tab active" id="columns-tab" role="tab" aria-selected="true" onclick="setDetailTab('columns')">Columns</button>
+            <button type="button" class="detail-tab" id="duplicate-tab" role="tab" aria-selected="false" onclick="setDetailTab('duplicates')">Duplicate Check</button>
+          </div>
+        </div>
         <div class="card-body">
-          <div class="sheet-flags" id="sheet-flags"></div>
-          <div class="key-duplicate-report hide" id="key-duplicate-report"></div>
-          <div class="tbl-wrap">
-            <table>
-              <thead><tr>
-                <th>Column</th><th>Type</th><th>Nulls</th><th>Distinct</th><th>Length</th>
-                <th>Dominant Pattern</th><th>Range / Values</th><th>Issues</th><th>Candidate Checks</th>
-              </tr></thead>
-              <tbody id="col-body"></tbody>
-            </table>
+          <div id="columns-panel">
+            <div class="sheet-flags" id="sheet-flags"></div>
+            <div class="key-duplicate-report hide" id="key-duplicate-report"></div>
+            <div class="tbl-wrap">
+              <table>
+                <thead><tr>
+                  <th>Column</th><th>Type</th><th>Nulls</th><th>Distinct</th><th>Length</th>
+                  <th>Dominant Pattern</th><th>Range / Values</th><th>Issues</th><th>Candidate Checks</th>
+                </tr></thead>
+                <tbody id="col-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div id="duplicate-check-panel" class="hide" role="tabpanel" aria-labelledby="duplicate-tab">
+            <p class="muted" style="margin-bottom:.75rem">Choose one or more columns to define a composite key. Rows with any blank key field are excluded from matching.</p>
+            <div class="duplicate-filter">
+              <div>
+                <label for="duplicate-fields">Key fields for <span id="duplicate-sheet-name"></span> <span class="muted" id="duplicate-field-count">0 selected</span></label>
+                <select id="duplicate-fields" multiple size="8" onchange="storeDuplicateFields()"></select>
+                <div class="muted" style="margin-top:.3rem">* marks a primary key field. Use Ctrl (Windows) or Command (Mac) to select multiple fields.</div>
+              </div>
+              <div>
+                <div class="muted" id="duplicate-file-status"></div>
+                <div class="duplicate-filter-actions">
+                  <button type="button" class="btn btn-secondary" onclick="selectAllDuplicateFields(true)">Select all</button>
+                  <button type="button" class="btn btn-secondary" onclick="selectAllDuplicateFields(false)">Clear</button>
+                  <button type="button" class="btn btn-primary" id="duplicate-check-btn" onclick="runCustomDuplicateCheck()">Check duplicates</button>
+                </div>
+              </div>
+            </div>
+            <div class="duplicate-results" id="custom-duplicate-results">
+              <div class="muted">Select key fields and run the check.</div>
+            </div>
           </div>
         </div>
       </section>
@@ -320,7 +359,7 @@
 <script>
 'use strict';
 
-const S = { file: null, profile: null, prompt: null, active: null, selected: new Set(), historyId: null, history: [] };
+const S = { file: null, profileFile: null, profile: null, prompt: null, active: null, selected: new Set(), historyId: null, history: [], duplicateFields: {}, duplicateSheet: null, detailTab: 'columns' };
 let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
 let PQ = 'project_id=' + encodeURIComponent(PROJECT_ID);
 
@@ -345,8 +384,10 @@ drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('
 function stage(file) {
   if (!/\.(xlsx|xls|csv)$/i.test(file.name)) { toast('Upload an .xlsx, .xls or .csv file.', 'error'); return; }
   S.file = file;
+  S.profileFile = S.profile && file.name === S.profile.filename ? file : null;
   document.getElementById('drop-label').textContent = `📎 ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`;
   document.getElementById('run-btn').disabled = false;
+  if (S.profile) renderCustomDuplicateCheck();
 }
 
 async function runProfile() {
@@ -359,7 +400,7 @@ async function runProfile() {
     const r = await fetch('/eda/profile', { method: 'POST', body: fd });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || data.message || `HTTP ${r.status}`);
-    showProfile(data);
+    showProfile(data, S.file);
     document.getElementById('run-status').textContent = `Done in ${((performance.now() - started) / 1000).toFixed(1)}s — saved to history`;
     loadHistory();
   } catch (e) {
@@ -369,13 +410,17 @@ async function runProfile() {
   }
 }
 
-function showProfile(data) {
+function showProfile(data, sourceFile = null) {
   S.profile = data.data; S.prompt = data.prompt; S.historyId = data.history?.profile_id || null;
+  S.profileFile = sourceFile;
+  S.duplicateFields = {};
+  S.duplicateSheet = null;
+  S.detailTab = 'columns';
   // Pre-exclude sheets flagged out-of-scope in data
   S.selected = new Set(S.profile.sheets.filter(s => !s.scope_note && s.rows > 0).map(s => s.name));
   S.active = S.profile.sheets[0]?.name || null;
   document.getElementById('results').classList.remove('hide');
-  renderKpis(); renderSheets(); renderSheet(); renderQualityFilters(); renderQuality(); rebuildPrompt(); renderHistory();
+  renderKpis(); renderSheets(); renderSheet(); renderQualityFilters(); renderQuality(); rebuildPrompt(); renderHistory(); setDetailTab('columns');
 }
 
 // ── History ───────────────────────────────────────────────────────────────────
@@ -421,7 +466,7 @@ async function openHistory(id) {
     const r = await fetch(`/eda/history/${encodeURIComponent(id)}?${PQ}`);
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
-    showProfile(data);
+    showProfile(data, null);
     document.getElementById('run-status').textContent = `Opened from history (${new Date(data.history.created_at).toLocaleString()})`;
     document.getElementById('results').scrollIntoView({ behavior: 'smooth' });
   } catch (e) {
@@ -534,6 +579,129 @@ function renderSheet() {
       <td><ul class="checks">${(c.checks || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></td>
     </tr>`;
   }).join('');
+  renderCustomDuplicateCheck();
+}
+
+function setDetailTab(tab) {
+  S.detailTab = tab;
+  const isColumns = tab === 'columns';
+  document.getElementById('columns-tab').classList.toggle('active', isColumns);
+  document.getElementById('columns-tab').setAttribute('aria-selected', String(isColumns));
+  document.getElementById('duplicate-tab').classList.toggle('active', !isColumns);
+  document.getElementById('duplicate-tab').setAttribute('aria-selected', String(!isColumns));
+  document.getElementById('columns-panel').classList.toggle('hide', !isColumns);
+  document.getElementById('duplicate-check-panel').classList.toggle('hide', isColumns);
+}
+
+function renderCustomDuplicateCheck() {
+  const sheet = S.profile?.sheets.find(item => item.name === S.active);
+  const select = document.getElementById('duplicate-fields');
+  if (!sheet || !select) return;
+  document.getElementById('duplicate-sheet-name').textContent = sheet.name;
+
+  if (S.duplicateSheet !== sheet.name) {
+    S.duplicateSheet = sheet.name;
+    S.duplicateFields[sheet.name] = S.duplicateFields[sheet.name] || (sheet.primary_key_columns || []).slice();
+  }
+  const availableColumns = sheet.columns.filter(column =>
+    column.type !== 'empty' && column.non_null > 0
+  );
+  const availableNames = new Set(availableColumns.map(column => column.name));
+  const preferredFields = S.duplicateFields[sheet.name] || (sheet.primary_key_columns || []);
+  const selectedFields = new Set(preferredFields.filter(name => availableNames.has(name)));
+  S.duplicateFields[sheet.name] = Array.from(selectedFields);
+  const primaryFields = new Set(sheet.primary_key_columns || []);
+  select.innerHTML = availableColumns.map(column => {
+    const isPrimary = primaryFields.has(column.name);
+    const label = `${column.name}${isPrimary ? ' *' : ''}`;
+    return `<option value="${esc(column.name)}" ${selectedFields.has(column.name) ? 'selected' : ''}>${esc(label)}</option>`;
+  }).join('');
+  updateDuplicateFieldCount();
+
+  const status = document.getElementById('duplicate-file-status');
+  const button = document.getElementById('duplicate-check-btn');
+  if (S.profileFile) {
+    status.textContent = `Source file ready: ${S.profileFile.name}`;
+    button.disabled = false;
+  } else {
+    status.textContent = `Re-select "${S.profile.filename}" above to run this check on a saved profile.`;
+    button.disabled = true;
+  }
+  setDetailTab(S.detailTab);
+}
+
+function storeDuplicateFields() {
+  if (!S.active) return;
+  const select = document.getElementById('duplicate-fields');
+  S.duplicateFields[S.active] = Array.from(select.selectedOptions, option => option.value);
+  updateDuplicateFieldCount();
+}
+
+function updateDuplicateFieldCount() {
+  const select = document.getElementById('duplicate-fields');
+  document.getElementById('duplicate-field-count').textContent =
+    `${select.selectedOptions.length} selected`;
+}
+
+function selectAllDuplicateFields(selected) {
+  const select = document.getElementById('duplicate-fields');
+  Array.from(select.options).forEach(option => { option.selected = selected; });
+  storeDuplicateFields();
+}
+
+async function runCustomDuplicateCheck() {
+  if (!S.profileFile) {
+    toast('Select the source file for this profile first.', 'error');
+    return;
+  }
+  storeDuplicateFields();
+  const fields = S.duplicateFields[S.active] || [];
+  if (!fields.length) {
+    toast('Select at least one key field.', 'error');
+    return;
+  }
+
+  const button = document.getElementById('duplicate-check-btn');
+  button.disabled = true;
+  button.innerHTML = '<span class="spin"></span> Checking…';
+  try {
+    const form = new FormData();
+    form.append('file', S.profileFile);
+    form.append('sheet', S.active);
+    fields.forEach(field => form.append('fields', field));
+    const response = await fetch('/eda/duplicate-check', { method: 'POST', body: form });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+    renderCustomDuplicateResults(payload.data);
+  } catch (error) {
+    toast('Duplicate check failed: ' + error.message, 'error');
+  } finally {
+    button.disabled = !S.profileFile;
+    button.textContent = 'Check duplicates';
+  }
+}
+
+function renderCustomDuplicateResults(result) {
+  const panel = document.getElementById('custom-duplicate-results');
+  const groups = result.duplicate_groups || [];
+  const summaryClass = result.duplicate_group_count ? 'flag warn' : 'flag ok';
+  panel.innerHTML = `
+    <div class="duplicate-summary ${summaryClass}">
+      ${fmt(result.duplicate_group_count)} duplicate key group(s) · ${fmt(result.affected_row_count)} affected row(s)
+      — checked ${esc(result.fields.join(' + '))}
+      ${result.groups_truncated ? ' · showing first 500 groups' : ''}
+    </div>
+    ${groups.length ? `<div class="tbl-wrap" style="max-height:45vh">
+      <table class="key-duplicate-table">
+        <thead><tr><th>Selected key</th><th>Matching values</th><th>Count</th><th>Excel rows (up to 50)</th></tr></thead>
+        <tbody>${groups.map(group => `<tr>
+          <td>${esc(result.fields.join(' + '))}</td>
+          <td class="key-duplicate-id">${esc(group.key)}</td>
+          <td>${fmt(group.count)}</td>
+          <td>${group.rows.map(row => `r${fmt(row)}`).join(', ')}${group.rows_truncated ? ', …' : ''}</td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>` : '<div class="muted" style="padding:.5rem 0">No duplicate combinations found for the selected fields.</div>'}`;
 }
 
 let keyDuplicatePage = 0;

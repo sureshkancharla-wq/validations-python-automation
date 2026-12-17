@@ -186,6 +186,9 @@ def _profile_sheet(
                     prof["is_key_column"] = True
         findings.extend(key_findings)
 
+    business_findings, duplicate_business_keys = eda_quality.potential_business_duplicate_findings(name, df)
+    findings.extend(business_findings)
+
     findings.extend(eda_quality.row_findings(name, df))
 
     scope_note = ""
@@ -204,6 +207,7 @@ def _profile_sheet(
         "duplicate_rows": dup_rows,
         "duplicate_key_rows": duplicate_key_rows,
         "duplicate_keys": duplicate_keys,
+        "duplicate_business_keys": duplicate_business_keys,
         "finding_count": len(findings),
         "empty_columns": [c["name"] for c in columns if c["type"] == "empty"],
         "mandatory_columns": [c["name"] for c in columns if c["mandatory_marker"]],
@@ -262,6 +266,80 @@ def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] |
         "total_columns": sum(s["column_count"] for s in sheets),
         "sheets": sheets,
         "quality": {"summary": eda_quality.summarize(findings), "findings": findings},
+    }
+
+
+def duplicate_combinations(
+    content: bytes, filename: str, sheet_name: str, fields: list[str],
+) -> dict[str, Any]:
+    """Find exact duplicate combinations for user-selected key fields."""
+    if not fields or any(not field.strip() for field in fields):
+        raise ValueError("Select at least one key field.")
+    if len(set(fields)) != len(fields):
+        raise ValueError("A key field can only be selected once.")
+
+    lower = filename.lower()
+    if lower.endswith((".xlsx", ".xls")):
+        try:
+            df = pd.read_excel(
+                io.BytesIO(content), sheet_name=sheet_name, engine="calamine", dtype=object,
+            )
+        except Exception as calamine_error:
+            try:
+                df = pd.read_excel(io.BytesIO(content), sheet_name=sheet_name, dtype=object)
+            except Exception as exc:
+                raise ValueError(f"Could not read sheet '{sheet_name}': {exc}") from calamine_error
+        if lower.endswith(".xlsx"):
+            _restore_excel_errors(content, {sheet_name: df})
+    elif lower.endswith(".csv"):
+        if sheet_name != "Sheet1":
+            raise ValueError("CSV files only contain the 'Sheet1' sheet.")
+        df = pd.read_csv(
+            io.BytesIO(content), dtype=str, keep_default_na=False, na_values=[""],
+        )
+    else:
+        raise ValueError("Unsupported file format. Upload CSV or Excel (.xlsx/.xls).")
+
+    df.columns = [str(column) for column in df.columns]
+    missing = [field for field in fields if field not in df.columns]
+    if missing:
+        raise ValueError(f"Selected key field(s) not found in sheet '{sheet_name}': {', '.join(missing)}")
+
+    key_data = df[fields]
+    complete = key_data.notna().all(axis=1)
+    for field in fields:
+        complete &= ~key_data[field].map(
+            lambda value: isinstance(value, str) and not value.strip()
+        )
+    duplicate_mask = complete & key_data.duplicated(keep=False)
+    duplicate_data = key_data.loc[duplicate_mask]
+    groups: list[dict[str, Any]] = []
+
+    if not duplicate_data.empty:
+        for key, group in duplicate_data.groupby(fields, sort=False, dropna=False):
+            key_values = key if isinstance(key, tuple) else (key,)
+            display_values = []
+            for value in key_values:
+                if isinstance(value, float) and value.is_integer():
+                    display_values.append(str(int(value)))
+                else:
+                    display_values.append(str(value))
+            groups.append({
+                "key": " | ".join(
+                    f"{field}={value}" for field, value in zip(fields, display_values)
+                ),
+                "count": len(group),
+                "rows": [int(index) + 2 for index in group.index[:50]],
+                "rows_truncated": len(group) > 50,
+            })
+
+    return {
+        "sheet": sheet_name,
+        "fields": fields,
+        "duplicate_group_count": len(groups),
+        "affected_row_count": int(duplicate_mask.sum()),
+        "duplicate_groups": groups[:500],
+        "groups_truncated": len(groups) > 500,
     }
 
 
