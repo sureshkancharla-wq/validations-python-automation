@@ -14,7 +14,13 @@ from fastapi.responses import JSONResponse, Response
 from app.config import MAX_UPLOAD_BYTES
 from app.routers.rules import _extract_excel_metadata, _resolve_project
 from app.services import eda_store
-from app.services.eda_service import PROMPT_CHAR_LIMIT, profile_file, prompt_header, sheet_prompt_block
+from app.services.eda_service import (
+    PROMPT_CHAR_LIMIT,
+    duplicate_combinations,
+    profile_file,
+    prompt_header,
+    sheet_prompt_block,
+)
 from app.utils.eda_report_excel import build_quality_workbook
 
 logger = logging.getLogger(__name__)
@@ -53,6 +59,32 @@ async def profile_upload(file: UploadFile = File(...), project_id: str = Form(""
     }
     saved = eda_store.save_profile(project["project_id"], len(content), profile, prompt)
     return JSONResponse({"status": "success", "data": profile, "prompt": prompt, "history": saved})
+
+
+@router.post("/duplicate-check")
+async def check_duplicate_combinations(
+    file: UploadFile = File(...),
+    sheet: str = Form(...),
+    fields: list[str] = Form(...),
+) -> JSONResponse:
+    """Check duplicates using a user-selected composite key."""
+    filename = file.filename or ""
+    if not filename.lower().endswith((".xlsx", ".xls", ".csv")):
+        raise HTTPException(400, "Unsupported file format. Upload CSV or Excel (.xlsx/.xls).")
+    content = await file.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
+
+    try:
+        result = await run_in_threadpool(
+            duplicate_combinations, content, filename, sheet, fields,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Duplicate check failed for %s, sheet %s", filename, sheet)
+        raise HTTPException(400, f"Could not check duplicates: {exc}") from exc
+    return JSONResponse({"status": "success", "data": result})
 
 
 @router.get("/history")

@@ -6,6 +6,7 @@ Pure pandas/regex, no LLM. Each finding carries affected row numbers, examples a
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from datetime import date, datetime
 from typing import Any
 
@@ -47,7 +48,36 @@ _SAP_TABLE_PRIMARY_KEYS = {
     "MBEW": ("MATNR", "BWKEY", "BWTAR"),
     "MLAN": ("MATNR", "ALAND"),
     "KNA1": ("KUNNR",),
+    "KNB1": ("KUNNR", "BUKRS"),
+    "KNVV": ("KUNNR", "VKORG", "VTWEG", "SPART"),
+    "KNBK": ("KUNNR", "BANKS", "BANKL", "BANKN"),
     "LFA1": ("LIFNR",),
+    "LFB1": ("LIFNR", "BUKRS"),
+    "LFM1": ("LIFNR", "EKORG"),
+    "LFBK": ("LIFNR", "BANKS", "BANKL", "BANKN"),
+    "BUT000": ("PARTNER",),
+    "BUT020": ("PARTNER", "ADDRNUMBER"),
+    "BUT100": ("PARTNER", "RLTYP"),
+    "EQUI": ("EQUNR",),
+    "IFLOT": ("TPLNR",),
+    "CSKS": ("KOKRS", "KOSTL"),
+    "CSKT": ("KOKRS", "KOSTL", "DATBI", "SPRAS"),
+    "CEPC": ("KOKRS", "PRCTR", "DATBI"),
+    "CEPCT": ("KOKRS", "PRCTR", "DATBI", "SPRAS"),
+    "SKA1": ("KTOPL", "SAKNR"),
+    "SKB1": ("BUKRS", "SAKNR"),
+    "ANLA": ("BUKRS", "ANLN1", "ANLN2"),
+    "CRHD": ("OBJTY", "OBJID"),
+    "MAST": ("MATNR", "WERKS", "STLAN", "STLAL"),
+    "STPO": ("STLNR", "STLKN", "STPOZ"),
+    "PLKO": ("PLNTY", "PLNNR", "PLNAL"),
+    "PLPO": ("PLNTY", "PLNNR", "PLNAL", "PLNFL", "PLSNO", "VORNR"),
+    "MCHA": ("MATNR", "WERKS", "CHARG"),
+    "KLAH": ("CLINT",),
+    "KSML": ("CLFID", "CLFMT"),
+    "AUSP": ("OBJEK", "ATINN", "ATZHL", "MAFID", "KLART"),
+    "EINA": ("INFNR",),
+    "EINE": ("INFNR", "EKORG", "ESOKZ", "WERKS"),
     "EKKO": ("EBELN",),
     "EKPO": ("EBELN", "EBELP"),
     "VBAK": ("VBELN",),
@@ -59,9 +89,6 @@ _SAP_TABLE_PRIMARY_KEYS = {
     "T001L": ("WERKS", "LGORT"),
     "BKPF": ("BUKRS", "BELNR", "GJAHR"),
     "BSEG": ("BUKRS", "BELNR", "GJAHR", "BUZEI"),
-    "EINA": ("INFNR",),
-    "EINE": ("INFNR", "EKORG", "ESOKZ", "WERKS"),
-    "MAST": ("MATNR", "WERKS", "STLAN", "STLNR", "STLAL"),
 }
 _SAP_OBJECT_KEY_FIELDS = (
     "MATNR", "KUNNR", "LIFNR", "VBELN", "EBELN", "BELNR", "AUFNR", "ANLN1",
@@ -415,6 +442,19 @@ def primary_key_columns(
     table_names = re.findall(r"[A-Z0-9]+", sheet.upper())
     table_name = next((name for name in table_names if name in _SAP_TABLE_PRIMARY_KEYS), "")
     expected = _SAP_TABLE_PRIMARY_KEYS.get(table_name)
+    if not expected:
+        schema_matches = []
+        for candidate_table, candidate_key in _SAP_TABLE_PRIMARY_KEYS.items():
+            if len(candidate_key) < 3:
+                continue
+            present = tuple(field for field in candidate_key if field in field_map)
+            if len(present) >= 3:
+                schema_matches.append((len(present), candidate_table, candidate_key))
+        if schema_matches:
+            best_match_count = max(match[0] for match in schema_matches)
+            best_matches = [match for match in schema_matches if match[0] == best_match_count]
+            if len(best_matches) == 1:
+                _, table_name, expected = best_matches[0]
     if expected:
         key_fields = (("MANDT",) if "MANDT" in field_map else ()) + expected
         missing = [field for field in key_fields if field not in field_map]
@@ -498,6 +538,188 @@ def duplicate_key_findings(
         affected_rows.update(int(index) for index in duplicate_mask[duplicate_mask].index)
 
     return findings, len(affected_rows), duplicate_keys_report
+
+
+def potential_business_duplicate_findings(
+    sheet: str, df: pd.DataFrame,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Report conservative business-attribute duplicates for review, not automatic deletion."""
+    field_map = {
+        re.sub(r"[^A-Z0-9]", "", str(column).upper()): str(column)
+        for column in df.columns
+    }
+
+    def first_field(*names: str) -> str | None:
+        for name in names:
+            normalized = re.sub(r"[^A-Z0-9]", "", name.upper())
+            if normalized in field_map:
+                return field_map[normalized]
+        return None
+
+    name = first_field("NAME1", "CUSTOMER NAME", "SUPPLIER NAME", "VENDOR NAME",
+                       "BUSINESS PARTNER NAME", "DESCRIPTION", "OBJECT DESCRIPTION",
+                       "KTEXT", "MAKTX", "TEXT")
+    country = first_field("LAND1", "COUNTRY", "COUNTRY KEY")
+    city = first_field("ORT01", "CITY")
+    street = first_field("STRAS", "STREET", "STREET ADDRESS")
+    postal = first_field("PSTLZ", "POSTAL CODE", "POSTCODE")
+    tax = first_field("STCD1", "STCD2", "STCEG", "TAX NUMBER", "TAX ID", "VAT NUMBER")
+
+    findings: list[dict[str, Any]] = []
+    report: list[dict[str, Any]] = []
+    if name:
+        normalized_name = df[name].map(
+            lambda value: re.sub(r"[^a-z0-9]+", "", str(value).casefold())
+            if pd.notna(value) else ""
+        )
+
+        attribute_checks: list[tuple[str, list[str]]] = [
+            ("name", [name]),
+            ("name and country", [name, country] if country else [name]),
+            ("name and city", [name, city] if city else [name]),
+            ("name and postal code", [name, postal] if postal else [name]),
+            ("name and street", [name, street] if street else [name]),
+        ]
+        for label, fields in attribute_checks:
+            if not fields or any(field is None for field in fields):
+                continue
+            if label == "name":
+                key_data = normalized_name.to_frame(name)
+            else:
+                key_data = pd.DataFrame({field: df[field] for field in fields})
+                key_data[name] = normalized_name
+            key_data = key_data[[field for field in key_data.columns if field is not None]]
+            complete = key_data.apply(
+                lambda row: all(pd.notna(value) and str(value).strip() != "" for value in row),
+                axis=1,
+            )
+            duplicate_mask = complete & key_data.duplicated(keep=False)
+            if not duplicate_mask.any():
+                continue
+            duplicate_data = key_data.loc[duplicate_mask]
+            group_count = int(duplicate_data.drop_duplicates().shape[0])
+            values = duplicate_data.apply(
+                lambda row: ", ".join(f"{field}={_display(row[field])}" for field in fields),
+                axis=1,
+            )
+            affected_rows = [int(index) + _EXCEL_HEADER_OFFSET for index in duplicate_mask[duplicate_mask].index]
+            report.append({
+                "fields": fields,
+                "match": label,
+                "count": int(duplicate_mask.sum()),
+                "groups": group_count,
+                "rows": affected_rows[:50],
+            })
+            collector = _Collector(sheet, " + ".join(fields), len(df))
+            collector.add(
+                "Potential duplicate",
+                f"{int(duplicate_mask.sum())} rows share the same normalized {label} "
+                f"across {group_count} potential duplicate group(s); require business review",
+                "medium",
+                values,
+                "Review and confirm whether these records represent the same business entity",
+            )
+            findings.extend(collector.findings)
+
+    # Conservative fuzzy matching for text-based master-data identities.
+    # Exact matches are handled above; this section only creates review findings.
+    if name:
+        raw_names = df[name].dropna().astype(str).map(str.strip)
+        raw_names = raw_names[raw_names != ""]
+        normalized_names = raw_names.map(
+            lambda value: re.sub(r"[^a-z0-9]+", "", value.casefold())
+        )
+        normalized_names = normalized_names[normalized_names != ""]
+
+        representative_names: dict[str, str] = {}
+        for index, normalized in normalized_names.items():
+            representative_names.setdefault(normalized, str(raw_names.loc[index]).strip())
+
+        fuzzy_pairs: list[tuple[str, str, float]] = []
+        unique_normalized = list(representative_names)
+        for left_position, left_normalized in enumerate(unique_normalized[:500]):
+            left_name = representative_names[left_normalized]
+            for right_normalized in unique_normalized[left_position + 1:]:
+                if abs(len(left_normalized) - len(right_normalized)) > 6:
+                    continue
+                score = SequenceMatcher(
+                    None, left_normalized, right_normalized, autojunk=False
+                ).ratio()
+                if score >= 0.88:
+                    right_name = representative_names[right_normalized]
+                    context_fields = [field for field in (country, city, postal) if field]
+                    if context_fields:
+                        left_indexes = normalized_names[normalized_names == left_normalized].index
+                        right_indexes = normalized_names[normalized_names == right_normalized].index
+                        shared_context = False
+                        for left_index in left_indexes:
+                            for right_index in right_indexes:
+                                if all(
+                                    pd.notna(df.loc[left_index, field])
+                                    and pd.notna(df.loc[right_index, field])
+                                    and str(df.loc[left_index, field]).strip().casefold()
+                                    == str(df.loc[right_index, field]).strip().casefold()
+                                    for field in context_fields
+                                ):
+                                    shared_context = True
+                                    break
+                            if shared_context:
+                                break
+                        if not shared_context:
+                            continue
+                    fuzzy_pairs.append((left_name, right_name, score))
+                    if len(fuzzy_pairs) >= 50:
+                        break
+            if len(fuzzy_pairs) >= 50:
+                break
+
+        if fuzzy_pairs:
+            pair_values = pd.Series([
+                f"{left} ~ {right} ({score:.0%})"
+                for left, right, score in fuzzy_pairs
+            ])
+            collector = _Collector(sheet, name, len(df))
+            collector.add(
+                "Fuzzy duplicate",
+                f"{len(fuzzy_pairs)} potential fuzzy text match(es) found in {name}",
+                "medium",
+                pair_values,
+                "Review spelling, abbreviations, punctuation, spacing, and name ordering",
+            )
+            findings.extend(collector.findings)
+            report.append({
+                "fields": [name],
+                "match": "fuzzy name",
+                "count": len(fuzzy_pairs),
+                "groups": len(fuzzy_pairs),
+                "rows": [],
+                "pairs": [
+                    {"left": left, "right": right, "similarity": round(score, 4)}
+                    for left, right, score in fuzzy_pairs
+                ],
+            })
+
+    if tax and country:
+        key_data = df[[tax, country]]
+        complete = key_data.notna().all(axis=1)
+        duplicate_mask = complete & key_data.duplicated(keep=False)
+        if duplicate_mask.any():
+            duplicate_data = key_data.loc[duplicate_mask]
+            values = duplicate_data.apply(
+                lambda row: f"{tax}={_display(row[tax])}, {country}={_display(row[country])}",
+                axis=1,
+            )
+            collector = _Collector(sheet, f"{tax} + {country}", len(df))
+            collector.add(
+                "Potential duplicate",
+                "Repeated populated tax identity with the same country",
+                "high",
+                values,
+                "Confirm whether the tax identity belongs to one entity or is intentionally shared",
+            )
+            findings.extend(collector.findings)
+
+    return findings, report
 
 
 def _key_display(value: Any) -> str:
