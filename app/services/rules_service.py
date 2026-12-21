@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import threading
+import re
+import hashlib
 import uuid
 from contextlib import contextmanager
 from typing import Any, Generator
@@ -12,6 +15,7 @@ import psycopg2.pool
 from psycopg2.extras import RealDictCursor
 
 from app.config import DATABASE_URL
+from app.services import frame_cache
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +120,65 @@ CREATE TABLE IF NOT EXISTS excel_pg_loads (
 CREATE INDEX IF NOT EXISTS idx_excel_pg_loads_mapping ON excel_pg_loads (mapping_id, created_at DESC);
 """
 
+# One pre-check run per profile (a new run replaces it); records hold every source row behind each check.
+_DDL_PRECHECKS = """
+CREATE TABLE IF NOT EXISTS precheck_runs (
+    run_id       VARCHAR(12)  PRIMARY KEY,
+    project_id   VARCHAR(12)  NOT NULL,
+    profile_id   VARCHAR(12)  NOT NULL UNIQUE REFERENCES eda_profiles (profile_id) ON DELETE CASCADE,
+    options      JSONB        NOT NULL DEFAULT '{}',
+    summary      JSONB        NOT NULL,
+    results      JSONB        NOT NULL,
+    dup_groups   JSONB        NOT NULL DEFAULT '[]',
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS precheck_records (
+    run_id        VARCHAR(12) NOT NULL REFERENCES precheck_runs (run_id) ON DELETE CASCADE,
+    seq           BIGINT      NOT NULL,
+    check_key     TEXT        NOT NULL,
+    bucket        TEXT        NOT NULL DEFAULT '',
+    sheet         TEXT        NOT NULL,
+    row_no        INTEGER     NOT NULL,
+    object_key    TEXT        NOT NULL DEFAULT '',
+    material_type TEXT        NOT NULL DEFAULT '',
+    value         TEXT        NOT NULL DEFAULT '',
+    detail        TEXT        NOT NULL DEFAULT ''
+);
+ALTER TABLE precheck_records DROP CONSTRAINT IF EXISTS precheck_records_pkey;
+CREATE INDEX IF NOT EXISTS idx_precheck_records_check ON precheck_records (run_id, check_key, bucket, seq);
+"""
+
+# Uploaded files are kept with their profile (split into chunks), so checks can run again without an upload.
+_DDL_EDA_FILES = """
+CREATE TABLE IF NOT EXISTS eda_files (
+    file_hash   CHAR(64)     PRIMARY KEY,
+    file_size   BIGINT       NOT NULL,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS eda_file_chunks (
+    file_hash   CHAR(64)  NOT NULL REFERENCES eda_files (file_hash) ON DELETE CASCADE,
+    seq         INTEGER   NOT NULL,
+    data        BYTEA     NOT NULL,
+    PRIMARY KEY (file_hash, seq)
+);
+ALTER TABLE eda_profiles ADD COLUMN IF NOT EXISTS file_hash CHAR(64) REFERENCES eda_files (file_hash);
+CREATE TABLE IF NOT EXISTS eda_reports (
+    profile_id  VARCHAR(12)  PRIMARY KEY REFERENCES eda_profiles (profile_id) ON DELETE CASCADE,
+    version     TEXT         NOT NULL,
+    content     BYTEA        NOT NULL,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+"""
+
+
+def purge_files(cur: Any) -> None:
+    """Delete stored files no profile refers to any more, together with their parsed copy on disk."""
+    cur.execute("DELETE FROM eda_files f WHERE NOT EXISTS "
+                "(SELECT 1 FROM eda_profiles p WHERE p.file_hash = f.file_hash) RETURNING file_hash")
+    for (file_hash,) in cur.fetchall():
+        frame_cache.remove(file_hash)
+
+
 _MIGRATION_ADD_ERROR_COLS = """
 DO $$
 BEGIN
@@ -136,23 +199,71 @@ END $$;
 _pool: psycopg2.pool.ThreadedConnectionPool | None = None
 
 
+_pool_lock = threading.Lock()
+_SCHEMA_LOCK_ID = 727_001   # advisory lock: only one process changes the schema at a time
+
+
+def _schema_steps() -> list[str]:
+    return [_DDL, _DDL_PROJECTS, _MIGRATION_ADD_ERROR_COLS, _MIGRATION_ADD_PROJECT_COL,
+            _DDL_EDA_PROFILES, _DDL_EXCEL_PG, _DDL_PRECHECKS, _DDL_EDA_FILES]
+
+
+def _schema_current(cur: Any, version: str, tables: list[str]) -> bool:
+    cur.execute("SELECT to_regclass('app_schema') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        return False
+    cur.execute("SELECT (SELECT bool_and(to_regclass(t) IS NOT NULL) FROM unnest(%s::text[]) t) "
+                "AND EXISTS (SELECT 1 FROM app_schema WHERE version = %s)", (tables, version))
+    return bool(cur.fetchone()[0])
+
+
+def _ensure_schema(conn: Any) -> None:
+    """Create or upgrade the tables, only if this version has not been applied yet.
+
+    The statements lock tables even when there is nothing to change, so running them on every start could
+    deadlock with a check run that is saving its results in another process.
+    """
+    steps = _schema_steps()
+    version = hashlib.sha256("\n".join(steps).encode()).hexdigest()
+    tables = re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", "\n".join(steps))
+    with conn.cursor() as cur:
+        current = _schema_current(cur, version, tables)
+        conn.commit()
+        if current:
+            return
+        cur.execute("SELECT pg_advisory_lock(%s)", (_SCHEMA_LOCK_ID,))
+        conn.commit()
+        try:
+            if not _schema_current(cur, version, tables):
+                for step in steps:      # one transaction each, so locks are never held across tables for long
+                    cur.execute(step)
+                    conn.commit()
+                cur.execute("CREATE TABLE IF NOT EXISTS app_schema (version CHAR(64) PRIMARY KEY, "
+                            "applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+                cur.execute("DELETE FROM app_schema")
+                cur.execute("INSERT INTO app_schema (version) VALUES (%s)", (version,))
+            conn.commit()
+        finally:
+            conn.rollback()
+            cur.execute("SELECT pg_advisory_unlock(%s)", (_SCHEMA_LOCK_ID,))
+            conn.commit()
+
+
 def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
     global _pool
     if _pool is None:
-        logger.info("Creating PostgreSQL connection pool — %s", DATABASE_URL)
-        _pool = psycopg2.pool.ThreadedConnectionPool(minconn=1, maxconn=10, dsn=DATABASE_URL)
-        conn = _pool.getconn()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(_DDL)
-                cur.execute(_DDL_PROJECTS)
-                cur.execute(_MIGRATION_ADD_ERROR_COLS)
-                cur.execute(_MIGRATION_ADD_PROJECT_COL)
-                cur.execute(_DDL_EDA_PROFILES)
-                cur.execute(_DDL_EXCEL_PG)
-            conn.commit()
-        finally:
-            _pool.putconn(conn)
+        with _pool_lock:
+            if _pool is None:
+                logger.info("Creating PostgreSQL connection pool")
+                pool = psycopg2.pool.ThreadedConnectionPool(minconn=1, maxconn=10, dsn=DATABASE_URL)
+                conn = pool.getconn()
+                try:
+                    _ensure_schema(conn)
+                except Exception:
+                    pool.closeall()
+                    raise
+                pool.putconn(conn)
+                _pool = pool
     return _pool
 
 
@@ -264,6 +375,7 @@ class RulesService:
                 cur.execute("DELETE FROM sap_rules WHERE project_id = %s", (project_id,))
                 count = cur.rowcount
                 cur.execute("DELETE FROM eda_profiles WHERE project_id = %s", (project_id,))
+                purge_files(cur)
                 cur.execute("DELETE FROM excel_pg_loads WHERE project_id = %s", (project_id,))
                 cur.execute("DELETE FROM excel_pg_mappings WHERE project_id = %s", (project_id,))
                 cur.execute("DELETE FROM sap_projects WHERE project_id = %s", (project_id,))

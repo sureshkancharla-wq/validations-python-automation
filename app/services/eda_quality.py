@@ -6,14 +6,16 @@ Pure pandas/regex, no LLM. Each finding carries affected row numbers, examples a
 from __future__ import annotations
 
 import re
-from difflib import SequenceMatcher
+from difflib import SequenceMatcher, get_close_matches
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
 
-QUALITY_ROW_LIMIT = 200_000  # rows analyzed per sheet (keeps very large files responsive)
+from app.services import sap_fields
+
+QUALITY_ROW_LIMIT = 1_048_576  # rows analyzed per sheet: everything an Excel sheet can hold
 _MAX_EXAMPLES = 5
 _EXCEL_HEADER_OFFSET = 2     # DataFrame index 0 == Excel row 2 (row 1 is the header)
 
@@ -28,7 +30,37 @@ _NUM_PLAIN = re.compile(r"^[+-]?\d+(\.\d+)?$")
 _NUM_THOUSANDS = re.compile(r"^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$")
 _NUM_COMMA_DEC = re.compile(r"^[+-]?(\d{1,3}(\.\d{3})+|\d+),\d+$")
 _NUM_SCI = re.compile(r"^[+-]?\d+(\.\d+)?[eE][+-]?\d+$")
+_INNER_SPACES = re.compile(r"\S\s{2,}\S")
+_DIGITS = re.compile(r"^\d+\Z")
 _HIDDEN_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u00a0\u200b-\u200d\u2060\ufeff]")
+_TEXT_DAMAGE: list[tuple[str, str, str, re.Pattern[str], str]] = [   # category, issue, severity, pattern, fix
+    ("Encoding", "Damaged characters (e.g. Ã¼, â€“): the text was read with the wrong encoding", "high",
+     re.compile("\u00c3[\u0080-\u00bf]|\u00e2\u20ac|\u00c2[\u00a0-\u00bf]|\ufffd|\u00ef\u00bf\u00bd|\u00ef\u00bb\u00bf"),
+     "Export the source again as UTF-8, or repair the affected letters"),
+    ("Markup in text", "HTML or XML codes inside the value (e.g. &amp;, <br>)", "medium",
+     re.compile(r"&(?:amp|lt|gt|quot|nbsp|apos|#\d+);|</?(?:br|p|b|i|div|span|td|tr|li|ul)\b[^>]*>", re.I),
+     "Decode the HTML codes to plain text"),
+    ("Line breaks", "Line breaks or tabs inside a cell", "medium", re.compile(r"[\n\t]"),
+     "Replace with a space: SAP single-line fields and load files break on them"),
+    ("Special characters", "Typographic quotes, dashes, fractions or full-width characters", "low",
+     re.compile("[\u2018\u2019\u201c\u201d\u2013\u2014\u2026\u00bc-\u00be\uff01-\uff5e\ufb00-\ufb06]"),
+     "Replace with the plain keyboard character so searches and duplicate checks match"),
+    ("Invalid value", "Test, dummy or filler text (TEST, DUMMY, XXXX, DO NOT USE, …)", "medium",
+     re.compile(r"^(?:test\d*|testing|dummy\w*|sample\d*|x{3,}|asdf\w*|qwerty|abc123|do not use|deleted?|to be deleted"
+                r"|temp\d*|([1-9a-z])\1{3,})$", re.I),
+     "Exclude these records or replace the value before migration"),
+    ("Special characters", "Value wrapped in quotes or starting with an apostrophe", "low",
+     re.compile(r"""^(?:"[^"]*"|'[^']*'|'\d.*)$"""), "Remove the quotes; they become part of the value in SAP"),
+]
+_CODE_LIST = re.compile(r"^(?=[^,]*\d)[\w./-]{4,}(?:\s*,\s*(?=[^,]*\d)[\w./-]{4,})+$")   # 141479,151808
+_SEPARATED = re.compile(r"^[^\s;|]*\w[^\s;|]*(?:\s*[;|]\s*[^\s;|]*\w[^\s;|]*)+$")        # A1;B2 but not free text with ;
+_NUMBER_UNIT = re.compile(
+    r"^[+-]?\d+(?:[.,]\d+)?\s?(?:kg|g|mg|lbs?|oz|mm|cm|m|km|in|inch|ft|l|ml|pcs|ea|%|usd|eur)$", re.I)
+_LOOSE_PUNCTUATION = re.compile(r"(?<!\d)[\W_]+|[\W_]+(?!\d)")    # keeps 1.5 and 15 apart
+_LOWER = re.compile(r"[a-z]")
+_CODE = re.compile(r"^(?=.*\d)\S+$")
+_WORDS = re.compile(r"^[A-Za-z][A-Za-z ]{4,}$")
+_LOOKALIKE = str.maketrans("OIL", "011")
 _DATE_FORMATS: list[tuple[str, re.Pattern[str], list[str]]] = [
     ("YYYY-MM-DD", re.compile(r"^\d{4}-\d{1,2}-\d{1,2}( .*)?$"), ["%Y-%m-%d"]),
     ("YYYY/MM/DD", re.compile(r"^\d{4}/\d{1,2}/\d{1,2}$"), ["%Y/%m/%d"]),
@@ -107,6 +139,26 @@ def shape(value: str) -> str:
         else:
             out.append(ch)
     return "".join(out) + ("…" if len(value) > 40 else "")
+
+
+def map_text(s: pd.Series, fn: Callable[[str], Any]) -> pd.Series:
+    """Apply fn once per distinct text — master data repeats the same codes thousands of times."""
+    codes, texts = pd.factorize(s)
+    results = np.empty(len(texts), dtype=object)
+    results[:] = [fn(v) for v in texts]
+    return pd.Series(results[codes], index=s.index, dtype=object)
+
+
+def _matches(s: pd.Series, rx: re.Pattern[str]) -> pd.Series:
+    """Rows whose text contains a match (anchor the pattern to test the whole text)."""
+    return map_text(s, lambda v: rx.search(v) is not None).astype(bool)
+
+
+def _matcher(s: pd.Series) -> Callable[[re.Pattern[str]], pd.Series]:
+    """Like _matches for many patterns on the same values: the distinct texts are found only once."""
+    codes, texts = pd.factorize(s)
+    return lambda rx: pd.Series(
+        np.fromiter((rx.search(t) is not None for t in texts), dtype=bool, count=len(texts))[codes], index=s.index)
 
 
 def _kind(v: Any) -> str:
@@ -192,22 +244,27 @@ def column_findings(sheet: str, column: str, raw: pd.Series) -> tuple[list[dict[
 
     valid = strs[~(is_err | is_blank | is_ph)]
     vstrip = valid.str.strip()
+    match = _matcher(vstrip)
 
     col.add("Hidden characters", "Non-printable / non-breaking / zero-width characters", "medium",
-            valid[valid.str.contains(_HIDDEN_CHARS)], "Remove hidden characters (CLEAN / regex replace)")
-    ws_mask = (valid != vstrip) | vstrip.str.contains(r"\S\s{2,}\S", regex=True)
+            valid[_matches(valid, _HIDDEN_CHARS)], "Remove hidden characters (CLEAN / regex replace)")
+    ws_mask = (valid != vstrip) | match(_INNER_SPACES)
     col.add("Whitespace", "Leading/trailing or repeated inner spaces", "low", valid[ws_mask],
             "TRIM values and collapse repeated spaces")
 
+    for category, issue, severity, rx, fix in _TEXT_DAMAGE:
+        col.add(category, issue, severity, valid[match(rx)], fix)
+
     # ── Classify string values ─────────────────────────────────────────────
-    m_plain = vstrip.str.match(_NUM_PLAIN)
-    m_thousands = vstrip.str.match(_NUM_THOUSANDS)
-    m_comma = vstrip.str.match(_NUM_COMMA_DEC) & ~m_thousands
-    m_sci = vstrip.str.match(_NUM_SCI)
+    m_plain = match(_NUM_PLAIN)
+    m_thousands = match(_NUM_THOUSANDS)
+    m_list = match(_CODE_LIST) & ~m_thousands
+    m_comma = match(_NUM_COMMA_DEC) & ~m_thousands & ~m_list
+    m_sci = match(_NUM_SCI)
     numeric_text = m_plain | m_thousands | m_comma | m_sci
     date_fmt = pd.Series("", index=vstrip.index, dtype=object)
     for label, rx, _ in _DATE_FORMATS:
-        date_fmt[(date_fmt == "") & vstrip.str.match(rx) & ~numeric_text] = label
+        date_fmt[(date_fmt == "") & match(rx) & ~numeric_text] = label
     date_text = date_fmt != ""
     text_only = ~(numeric_text | date_text)
 
@@ -242,6 +299,15 @@ def column_findings(sheet: str, column: str, raw: pd.Series) -> tuple[list[dict[
                 pd.concat([dates, valid[date_text]]).sort_index(),
                 "Re-import the column as Text so codes like 1-2 or 03/04 are not turned into dates")
 
+    # ── One fact per cell (first normal form) ──────────────────────────────
+    col.add("Normalization", "Several values in one cell", "medium", valid[m_list | match(_SEPARATED)],
+            "Split into one value per row or into separate fields (first normal form)")
+    with_unit = text_only & match(_NUMBER_UNIT)
+    if family == "number" or with_unit.sum() >= 0.5 * total:
+        col.add("Normalization", "Number and unit in the same cell (e.g. 12 KG)", "medium", valid[with_unit],
+                "Store the number and the unit in separate fields")
+    _sap_field_findings(col, sap_fields.lookup(str(column)), valid, vstrip, nums)
+
     # ── Number storage / format consistency ────────────────────────────────
     if family == "number":
         if len(nums) and numeric_text.any():
@@ -261,12 +327,15 @@ def column_findings(sheet: str, column: str, raw: pd.Series) -> tuple[list[dict[
     # ── Zero padding (SAP ALPHA conversion) ────────────────────────────────
     whole = num_values[(num_values >= 0) & (num_values == np.floor(num_values))]
     digit_vals = pd.concat([
-        vstrip[vstrip.str.fullmatch(r"\d+")],
+        vstrip[match(_DIGITS)],
         whole.map(lambda x: str(int(x))),
     ])
     padded = False
-    if len(digit_vals) and digit_vals.str.match(r"^0\d").any():
-        lens = digit_vals.str.len()
+    digit_lens = digit_vals.str.len() if len(digit_vals) else pd.Series(dtype=float)
+    # Numbers of many different lengths are not padded codes, even if a few start with 0
+    if len(digit_vals) >= 0.5 * total and digit_vals.str.match(r"^0\d").any() \
+            and (digit_lens == digit_lens.max()).mean() >= 0.5:
+        lens = digit_lens
         target = int(lens.max())
         short = digit_vals[lens < target]
         if len(short):
@@ -314,13 +383,17 @@ def column_findings(sheet: str, column: str, raw: pd.Series) -> tuple[list[dict[
                     "medium", valid.loc[off.index].sort_index(),
                     "Standardize to one spelling — SAP keys and codes are upper-case")
 
+        reported |= _similar_text(col, vstrip, txt, reported)
+
     # ── Format / length pattern deviations for code-like columns ───────────
     code_vals = vstrip[(text_only | numeric_text) & ~vstrip.str.contains(" ")]
     if len(code_vals) >= 5 and len(code_vals) / total >= 0.9 and vstrip.str.len().max() <= 40:
-        shapes = code_vals.map(shape)
+        shapes = map_text(code_vals, shape)
         top = shapes.value_counts()
         meta["code_like"] = True
-        if len(top) > 1 and top.iloc[0] / len(shapes) >= 0.9 and not padded:
+        # In a short code list (units, types) every shape can be valid; odd codes are found as rare values
+        code_list = len(code_vals) >= 50 and code_vals.nunique() <= 40 and code_vals.str.len().max() <= 4
+        if len(top) > 1 and top.iloc[0] / len(shapes) >= 0.9 and not padded and not code_list:
             dev = shapes[(shapes != top.index[0]) & ~shapes.index.isin(list(reported))]
             col.add("Format mismatch", f"Values not matching the dominant format {top.index[0]}", "medium",
                     valid.loc[dev.index],
@@ -332,7 +405,7 @@ def column_findings(sheet: str, column: str, raw: pd.Series) -> tuple[list[dict[
     meta["distinct"] = distinct
     meta["non_null"] = len(s)
     _anomalies(col, s, display_vals, family, num_values, valid, vstrip, m_plain, m_thousands, dates, date_text,
-               distinct, code_like=meta["code_like"], reported=reported)
+               distinct, code_like=meta["code_like"], reported=reported, rows=len(raw))
 
     lens = pd.concat([vstrip, nums.map(_display)]).str.len()
     meta["max_len"] = int(lens.max()) if len(lens) else 0
@@ -342,7 +415,7 @@ def column_findings(sheet: str, column: str, raw: pd.Series) -> tuple[list[dict[
 def _anomalies(
     col: _Collector, s: pd.Series, display_vals: pd.Series, family: str, num_values: pd.Series,
     valid: pd.Series, vstrip: pd.Series, m_plain: pd.Series, m_thousands: pd.Series,
-    dates: pd.Series, date_text: pd.Series, distinct: int, code_like: bool, reported: set[Any],
+    dates: pd.Series, date_text: pd.Series, distinct: int, code_like: bool, reported: set[Any], rows: int,
 ) -> None:
     """Statistical anomalies: outliers, unexpected signs, odd dates and rare values."""
     n = len(s)
@@ -354,17 +427,33 @@ def _anomalies(
         ]).dropna()
         is_identifier = distinct / n >= 0.97 and bool((parsed == np.floor(parsed)).all()) if len(parsed) else True
         if len(parsed) >= 20 and not is_identifier and not code_like:
-            q1, q3 = parsed.quantile(0.25), parsed.quantile(0.75)
+            measured = parsed[parsed > 0]
+            # Weights, prices and sizes span many magnitudes: compare magnitudes, and leave zeros to their own check
+            skewed = parsed.min() >= 0 and len(measured) >= 20 and measured.quantile(0.95) > 10 * measured.median()
+            basis = np.log10(measured) if skewed else parsed
+            q1, q3 = basis.quantile(0.25), basis.quantile(0.75)
             iqr = q3 - q1
             if iqr > 0:
                 lo, hi = q1 - 3 * iqr, q3 + 3 * iqr
-                out = parsed[(parsed < lo) | (parsed > hi)]
-                col.add("Anomaly", f"Statistical outliers outside {_fmt_num(lo)} … {_fmt_num(hi)} (3×IQR)", "medium",
+                out = basis[(basis < lo) | (basis > hi)]
+                if skewed:
+                    lo, hi = 10 ** lo, 10 ** hi
+                method = "3×IQR of the magnitude" if skewed else "3×IQR"
+                col.add("Anomaly", f"Statistical outliers outside {_fmt_num(lo)} … {_fmt_num(hi)} ({method})", "medium",
                         s.loc[out.index].sort_index(), "Verify extreme values — possible typo, unit or decimal error")
             neg = parsed[parsed < 0]
             if 0 < len(neg) <= 0.05 * len(parsed):
                 col.add("Anomaly", "Unexpected negative values in a mostly positive column", "medium",
                         s.loc[neg.index].sort_index(), "Confirm sign — negatives are rare in this column")
+            zero = parsed[parsed == 0]
+            if len(zero) and parsed.min() >= 0 and bool((parsed != np.floor(parsed)).any()):
+                col.add("Anomaly", "Zero in a column of measures — probably “not maintained” rather than a real 0", "low",
+                        s.loc[zero.index].sort_index(), "Clear zeros that only mean the value is missing")
+            filler = [x for x in parsed.unique() if re.fullmatch(r"9{3,}", f"{x:.10g}")]
+            nines = parsed[parsed.isin(filler)]
+            if len(nines) > 1:
+                col.add("Anomaly", "Filler numbers (999, 9999, …)", "low", s.loc[nines.index].sort_index(),
+                        "Check whether these stand for “unknown” or “unlimited”")
 
     if family == "date":
         all_dates = pd.concat([
@@ -376,6 +465,12 @@ def _anomalies(
             future = all_dates[(all_dates > pd.Timestamp.now() + pd.Timedelta(days=366)) & ~sentinel]
             col.add("Anomaly", "Dates more than a year in the future", "medium", s.loc[future.index].sort_index(),
                     "Check for typos in the year (e.g. 2205 instead of 2025)")
+            days = all_dates.dt.normalize()
+            per_day = days.value_counts()
+            if len(days) >= 50 and len(per_day) > 5 and per_day.iloc[0] >= 0.3 * len(days):
+                same = days[days == per_day.index[0]]
+                col.add("Anomaly", f"One date ({per_day.index[0]:%Y-%m-%d}) fills {len(same) / len(days):.0%} of the rows",
+                        "low", s.loc[same.index].sort_index(), "Probably a migration or default date, not the real one")
             ancient = all_dates[all_dates.dt.year < 1900]
             col.add("Anomaly", "Dates before 1900", "medium", s.loc[ancient.index].sort_index(),
                     "Check for default/placeholder dates or typos in the year")
@@ -399,9 +494,73 @@ def _anomalies(
                     "low", s.loc[rare_rows.index].sort_index(),
                     "Verify these codes exist in SAP customizing; they may be typos")
 
-    if n >= 10 and distinct == 1:
+    if n >= 10 and distinct == 1 and n > 0.05 * rows:     # sparse columns are already reported
         col.add("Anomaly", "Constant column — the same value in every filled row", "low", s.head(1),
                 "Confirm this is intended (could be a default/copied value)")
+
+
+def _sap_field_findings(col: _Collector, field: sap_fields.SapField | None, valid: pd.Series, vstrip: pd.Series,
+                        nums: pd.Series) -> None:
+    """Values the SAP field behind this column cannot hold."""
+    if field is None:
+        return
+    if field.length:
+        shown = pd.concat([vstrip, nums.map(_display)]).astype(object)
+        too_long = shown[map_text(shown, len) > field.length]
+        col.add("SAP field limit", f"Longer than the SAP field allows ({field.table}, {field.length} characters)", "high",
+                too_long.sort_index(), f"Shorten to {field.length} characters; SAP would reject or cut the value")
+        if field.kind == "FLAG":
+            col.add("SAP field limit", f"SAP flag with a value other than X ({field.label})", "medium",
+                    shown[shown != "X"].sort_index(), "Use X for yes and an empty cell for no")
+    if field.kind == "CODE":
+        col.add("SAP field limit", f"Lower-case letters in an SAP code ({field.label})", "medium",
+                valid[_matches(vstrip, _LOWER)], "Convert to upper case; SAP keys are stored in upper case")
+    elif field.kind == "QUAN" and len(nums):
+        values = pd.to_numeric(nums, errors="coerce").astype(float)
+        col.add("SAP field limit", "More than 3 decimal places in an SAP quantity", "low",
+                nums[(values * 1000 - (values * 1000).round()).abs() > 1e-4], "Round to 3 decimals; SAP does so on load")
+
+
+def _similar_text(col: _Collector, vstrip: pd.Series, txt: pd.Series, reported: set[Any]) -> set[Any]:
+    """Near-identical spellings: punctuation, look-alike characters and rare misspellings. Returns the rows reported."""
+    found: set[Any] = set()
+
+    def variants(values: pd.Series, key: Callable[[str], str], category: str, issue: str, fix: str) -> None:
+        groups: dict[str, list[str]] = {}
+        for text in values.value_counts().index:              # most frequent spelling first
+            if k := key(text):
+                groups.setdefault(k, []).append(text)
+        other = {t: same[0] for same in groups.values() for t in same[1:] if t.casefold() != same[0].casefold()}
+        rows = values[values.isin(list(other))]
+        rows = rows[~rows.index.isin(list(reported | found))]
+        if len(rows):
+            found.update(rows.index)
+            col.add(category, f"{issue} ({len(other)} spellings)", "low",
+                    rows.map(lambda t: f"{t} ~ {other[t]}").sort_index(), fix)
+
+    long_enough = map_text(vstrip, lambda t: len(t) >= 4).astype(bool)
+    codes = vstrip[long_enough & _matches(vstrip, _CODE)]
+    variants(codes, lambda t: t.upper().translate(_LOOKALIKE), "Look-alike codes",
+             "Codes that differ only by O/0 or I/L/1", "Check for a letter typed instead of a digit")
+    comparable = vstrip.index.isin(txt.index) | _matches(vstrip, _DIGITS)
+    variants(vstrip[long_enough & comparable], lambda t: _LOOSE_PUNCTUATION.sub("", t.casefold()), "Inconsistent values",
+             "Same value apart from punctuation or spaces", "Agree on one spelling; these easily become duplicates")
+
+    words = vstrip[_matches(vstrip, _WORDS)]
+    counts = words.value_counts()
+    if len(vstrip) >= 50 and 2 <= len(counts) <= 300:
+        typos: dict[str, str] = {}
+        for text, n in counts.items():
+            near = get_close_matches(text, [t for t, m in counts.items() if m >= 20 * n], n=1, cutoff=0.85)
+            if near:
+                typos[text] = near[0]
+        rows = words[words.isin(list(typos))]
+        rows = rows[~rows.index.isin(list(reported | found))]
+        if len(rows):
+            found.update(rows.index)
+            col.add("Possible typo", f"Rare spelling close to a frequent value ({len(typos)} value(s))", "medium",
+                    rows.map(lambda t: f"{t} → {typos[t]}?").sort_index(), "Correct the spelling if it is the same value")
+    return found
 
 
 def _fmt_num(x: float) -> str:
@@ -475,6 +634,16 @@ def primary_key_columns(
     return candidates, "SAP key-field heuristic" if candidates else "", []
 
 
+def trimmed(df: pd.DataFrame) -> pd.DataFrame:
+    """Strip text cells (blank -> NaN) so 'M-1 ' and 'M-1' are compared as the same key."""
+    def clean(value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        return value if value else np.nan
+    return df.apply(lambda column: column.astype(object).map(clean))
+
+
 def duplicate_key_findings(
     sheet: str, df: pd.DataFrame, key_columns: list[str], sap_table_key: bool = True,
 ) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
@@ -485,7 +654,7 @@ def duplicate_key_findings(
     duplicate_keys_report: list[dict[str, Any]] = []
 
     for fields in key_groups:
-        key_data = df[fields]
+        key_data = trimmed(df[fields])
         complete = key_data.notna().all(axis=1)
         duplicate_mask = complete & key_data.duplicated(keep=False)
         if not duplicate_mask.any():

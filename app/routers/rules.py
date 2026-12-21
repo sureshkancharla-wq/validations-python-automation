@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import csv
 import io
 import json
 import logging
 import re
 from datetime import datetime
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import quote
 
-import pandas as pd
 from openpyxl import load_workbook
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from app.config import DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL, LLM_API_KEY, LLM_MODEL
 from app.models.schemas import (
     ClarifyRequest,
     GenerateRulesRequest,
@@ -27,7 +28,14 @@ from app.models.schemas import (
     SAPRuleUpdate,
     SaveGeneratedRequest,
 )
+from app.services import ai
+from app.services.precheck_core import same_field
+from app.services.rule_generation import (
+    SYSTEM_PROMPT, Call, amount_text, clean_rule, condition_problem, limit, merge, number, plan_general_calls,
+    plan_profile_calls, repair_message,
+)
 from app.services.rules_service import rules_service
+from app.utils.file_sample import SAMPLE_ROWS, read_sample, workbook_head
 from app.utils.rules_excel import build_rules_workbook
 
 logger = logging.getLogger(__name__)
@@ -122,49 +130,6 @@ SAP_DOMAINS: dict[str, dict[str, Any]] = {
 
 # ── LLM Helpers ───────────────────────────────────────────────────────────
 
-_RULES_SYSTEM_PROMPT = """\
-You are an expert SAP data quality consultant with deep knowledge of SAP master data validation.
-Your task is to generate DATA VALIDATION RULES for the specified SAP domain.
-
-CRITICAL CONSTRAINTS:
-- ONLY generate rules that are directly relevant to the specified domain.
-- Do NOT mix rules from different SAP domains.
-- Base all field names and table names on real SAP structures.
-- Return ONLY a valid JSON array — no markdown fences, no commentary, no extra text.
-
-Each element in the array must be a JSON object with these exact keys:
-{
-  "rule_name":      "Short, clear rule name (max 60 chars)",
-  "description":    "Detailed explanation of what is validated and why it matters",
-  "field_name":     "SAP field name (e.g. MATNR, LIFNR, KUNNR, ANLN1)",
-  "table_name":     "SAP table name (e.g. MARA, LFA1, KNA1, ANLA)",
-  "rule_type":      "one of: mandatory | format | range | uniqueness | referential | consistency | completeness | custom",
-  "condition":      "The validation check (e.g. NOT NULL, REGEX MATCH, BETWEEN 1 AND 9999, EXISTS IN T001)",
-  "expected_value": "Expected pattern/range/value (e.g. ^[A-Z0-9-]{1,18}$, 0001-9999, Y/N/X)",
-  "error_number":   "A unique error code for this rule (e.g. VM-001, MM-042, GL-015)",
-  "error_message":  "Clear message shown when the rule is violated (e.g. 'Vendor name must not be empty')",
-  "severity":       "one of: critical | high | medium | low",
-  "sheet_name":     "Exact name of the source sheet in the user's file this rule applies to (empty string if no file/profile was given)"
-}
-
-Severity guide:
-  critical → Without this, the record cannot be created or processed in SAP
-  high     → Significant business or legal impact if violated
-  medium   → Data quality issue that should be corrected
-  low      → Best practice / nice-to-have
-
-Rule type guide:
-  mandatory    → Field must not be empty (NOT NULL)
-  format       → Field must match a pattern, length, or character set
-  range        → Numeric or date value must fall within an allowed range
-  uniqueness   → Field or key combination must be unique
-  referential  → Value must exist in a reference table or allowed value list
-  consistency  → Cross-field logic (if A = X then B must be Y)
-  completeness → A group of related fields must ALL be populated together
-  custom       → Complex or composite business rule
-"""
-
-
 def _strip_json_fences(text: str) -> str:
     text = re.sub(r"```(?:json)?\s*", "", text)
     text = re.sub(r"```", "", text)
@@ -211,120 +176,39 @@ def _repair_truncated_json(raw: str) -> list[dict[str, Any]]:
     return []
 
 
+_CALLS_AT_ONCE = 4
+_SAMPLE_COLUMNS_PER_CALL = 15
+_MAX_ANSWER_TOKENS = 32768
+
+
 async def _call_llm_for_rules(system_prompt: str, user_message: str) -> list[dict[str, Any]]:
-    """Try Gemini first, fall back to DeepSeek; return parsed list of rule dicts."""
-    from google import genai
-    from openai import OpenAI
+    """Rules from the first AI provider that answers with a rule list (an empty one when none apply)."""
+    return await run_in_threadpool(_ask_for_rules, system_prompt, user_message)
 
-    # ── Gemini ─────────────────────────────────────────────────────────────
-    if LLM_API_KEY:
-        try:
-            client = genai.Client(api_key=LLM_API_KEY)
-            resp = client.models.generate_content(
-                model=LLM_MODEL,
-                contents=user_message,
-                config={
-                    "system_instruction": system_prompt,
-                    "temperature": 0.3,
-                    "max_output_tokens": 8192,
-                },
-            )
-            raw = _strip_json_fences(resp.text)
-            logger.debug("Gemini rules response: %s", raw[:400])
-            parsed = _repair_truncated_json(raw)
-            if parsed:
-                return parsed
-        except Exception as exc:
-            logger.warning("Gemini rules call failed: %s — trying DeepSeek.", exc)
 
-    # ── DeepSeek fallback ──────────────────────────────────────────────────
-    if DEEPSEEK_API_KEY:
-        try:
-            ds = OpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL)
-            resp = ds.chat.completions.create(
-                model=DEEPSEEK_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message},
-                ],
-                temperature=0.3,
-                max_tokens=8192,
-            )
-            raw = _strip_json_fences(resp.choices[0].message.content)
-            logger.debug("DeepSeek rules response: %s", raw[:400])
-            parsed = _repair_truncated_json(raw)
-            if parsed:
-                return parsed
-        except Exception as exc2:
-            logger.warning("DeepSeek rules call failed: %s", exc2)
+def _rule_list(raw: str) -> list[dict[str, Any]]:
+    raw = _strip_json_fences(raw)
+    parsed = _repair_truncated_json(raw)
+    if not parsed and not re.fullmatch(r"\[\s*\]", raw):
+        raise ValueError(f"no rule list in the answer: {raw[:80]!r}")
+    return parsed
 
-    raise HTTPException(status_code=503, detail="LLM service unavailable. Check API keys in .env.")
+
+def _ask_for_rules(system_prompt: str, user_message: str) -> list[dict[str, Any]]:
+    try:
+        return ai.complete(system_prompt, user_message, max_tokens=_MAX_ANSWER_TOKENS, json_output=True,
+                           accept=_rule_list)
+    except ai.AIUnavailable as exc:
+        raise HTTPException(503, f"LLM service unavailable ({exc}). Check API keys in .env.") from exc
 
 
 async def _call_llm_for_code(system_prompt: str, user_message: str) -> str:
-    """Call LLM and return raw text (for code generation). Gemini first, DeepSeek fallback."""
-    from google import genai
-    from openai import OpenAI
-
-    if LLM_API_KEY:
-        try:
-            client = genai.Client(api_key=LLM_API_KEY)
-            resp = client.models.generate_content(
-                model=LLM_MODEL,
-                contents=user_message,
-                config={
-                    "system_instruction": system_prompt,
-                    "temperature": 0.2,
-                    "max_output_tokens": 8192,
-                },
-            )
-            code = resp.text.strip()
-            # Strip markdown fences if present
-            if code.startswith("```"):
-                first_nl = code.index("\n") if "\n" in code else 3
-                code = code[first_nl + 1:]
-            if code.endswith("```"):
-                code = code[:-3]
-            return code.strip()
-        except Exception as exc:
-            logger.warning("Gemini code-gen failed: %s — trying DeepSeek.", exc)
-
-    if DEEPSEEK_API_KEY:
-        try:
-            ds = OpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL)
-            resp = ds.chat.completions.create(
-                model=DEEPSEEK_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message},
-                ],
-                temperature=0.2,
-                max_tokens=8192,
-            )
-            code = resp.choices[0].message.content.strip()
-            if code.startswith("```"):
-                first_nl = code.index("\n") if "\n" in code else 3
-                code = code[first_nl + 1:]
-            if code.endswith("```"):
-                code = code[:-3]
-            return code.strip()
-        except Exception as exc2:
-            logger.warning("DeepSeek code-gen failed: %s", exc2)
-
-    raise HTTPException(status_code=503, detail="LLM service unavailable for code generation.")
-
-
-def _data_profile_block(data_profile: str) -> str:
-    if not data_profile.strip():
-        return ""
-    return (
-        "ACTUAL DATA PROFILE of the user's file (statistics computed locally — treat as ground truth):\n"
-        f"{data_profile.strip()}\n\n"
-        "Ground the rules in this profile: use the real column names as field_name, and derive lengths, "
-        "patterns, allowed values, ranges, uniqueness and NOT NULL checks from the observed statistics. "
-        "Also add rules that would catch the listed ISSUES. "
-        "Set sheet_name on every rule to the exact sheet name (from the '### Sheet' headings) the column belongs to.\n\n"
-    )
+    """Raw text from the first AI provider that answers (for code generation)."""
+    try:
+        return await run_in_threadpool(ai.complete, system_prompt, user_message, temperature=0.2,
+                                       accept=ai.strip_fences)
+    except ai.AIUnavailable as exc:
+        raise HTTPException(503, f"LLM service unavailable for code generation ({exc}).") from exc
 
 
 _PROFILE_SHEET_HEADING = re.compile(r'^### Sheet "(.*)" — ', re.MULTILINE)
@@ -340,10 +224,6 @@ def _split_profile(text: str) -> tuple[str, list[tuple[str, str]]]:
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         blocks.append((m.group(1), text[m.start():end].strip()))
     return text[: matches[0].start()].strip(), blocks
-
-
-def _profile_block_columns(block: str) -> list[str]:
-    return [line[2:].split(" | ", 1)[0] for line in block.splitlines() if line.startswith("- ")]
 
 
 def _norm_col(name: Any) -> str:
@@ -369,25 +249,66 @@ def _assign_sheet_names(rules: list[dict[str, Any]], sheet_columns: dict[str, li
         r["sheet_name"] = matches[0] if matches else (only_sheet or given)
 
 
-def _build_generate_prompt(
-    domain: str,
-    domain_info: dict[str, Any],
-    sub_topic: str,
-    user_prompt: str,
-    count: int,
-) -> str:
-    tables = ", ".join(domain_info["tables"])
-    sub = f'Sub-topic: "{sub_topic}"' if sub_topic else "covering general validation"
-    return (
-        f"Domain: {domain_info['label']}\n"
-        f"Relevant SAP tables: {tables}\n"
-        f"{sub}\n\n"
-        f"User request: {user_prompt}\n\n"
-        f"Generate EXACTLY {count} practical SAP validation rules for the domain above.\n"
-        f"You MUST return a JSON array with EXACTLY {count} elements — no fewer, no more.\n"
-        f"Cover different sub-topics, tables, and rule types to provide comprehensive coverage.\n"
-        f"IMPORTANT: All rules must belong to '{domain_info['label']}' only."
-    )
+def _request_text(domain_info: dict[str, Any], prompt: str, sub_topic: str = "") -> str:
+    """Opening of every rule-generation message."""
+    text = f"Domain: {domain_info['label']} (tables: {', '.join(domain_info['tables'])})"
+    if sub_topic:
+        text += f"\nOnly the sub-topic: {sub_topic}"
+    return text + f"\nUser request (takes priority over everything below): {prompt.strip() or 'Generate validation rules for this file.'}"
+
+
+async def _generate(calls: list[Call], domain: str, count: int, project_id: str) -> dict[str, Any]:
+    """Run the AI calls a few at a time, then merge, check and number the rules."""
+    gate = asyncio.Semaphore(_CALLS_AT_ONCE)
+
+    async def ask(message: str) -> list[dict[str, Any]]:
+        async with gate:
+            return [r for r in map(clean_rule, await _call_llm_for_rules(SYSTEM_PROMPT, message)) if r]
+
+    async def run(call: Call) -> list[dict[str, Any]] | None:
+        try:
+            rules = await ask(call.message)
+        except HTTPException as exc:
+            logger.warning("Rule generation failed for %s: %s", call.label, exc.detail)
+            return None
+        for rule in rules:
+            rule["sheet_name"] = call.sheet or rule["sheet_name"]
+        broken = [(r, p) for r in rules if (p := condition_problem(r, call.columns))]
+        if broken:
+            try:
+                fixed = {r["rule_name"]: r for r in await ask(repair_message(broken, call.columns))}
+            except HTTPException:
+                fixed = {}
+            for rule, _ in broken:
+                better = fixed.get(rule["rule_name"])
+                if better and not condition_problem({**better, "sheet_name": rule["sheet_name"]}, call.columns):
+                    rule.update({k: better[k] for k in ("condition", "field_name", "table_name", "expected_value")})
+        for rule in rules:
+            rule["check_note"] = condition_problem(rule, call.columns)
+        return rules
+
+    answers = await asyncio.gather(*(run(call) for call in calls))
+    failed = [call.label for call, answer in zip(calls, answers) if answer is None]
+    if calls and len(failed) == len(calls):
+        raise HTTPException(503, "LLM service unavailable. Check API keys in .env.")
+    existing = await run_in_threadpool(_library_rules, project_id, domain) if project_id else []
+    rules, known = merge([r for answer in answers for r in answer or []], existing)
+    rules = limit(rules, count)
+    number(rules, domain, existing)
+    return {"rules": rules, "failed": failed, "already_saved": known,
+            "not_runnable": sum(bool(r["check_note"]) for r in rules)}
+
+
+def _library_rules(project_id: str, domain: str) -> list[dict[str, Any]]:
+    return rules_service.list_rules(project_id=project_id, domain=domain)
+
+
+def _rows_as_csv(sheet: dict[str, Any]) -> str:
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(sheet["columns"])
+    writer.writerows([row[c] for c in sheet["columns"]] for row in sheet["sample_data"])
+    return out.getvalue()
 
 
 def _build_analysis_prompt(
@@ -412,8 +333,10 @@ def _build_analysis_prompt(
     for sheet in sheets_info:
         tab_color = sheet.get("tab_color", "")
         tab_marker = f" [TAB: {tab_color.upper()}]" if tab_color else ""
-        parts.append(f"--- Sheet: \"{sheet['name']}\"{tab_marker} ({sheet['row_count']} rows) ---")
+        parts.append(f"--- Sheet: \"{sheet['name']}\"{tab_marker} ---")
         parts.append(f"Columns: {sheet['columns']}")
+        if sheet.get("descriptions"):
+            parts.append(f"Column descriptions: {json.dumps(sheet['descriptions'], ensure_ascii=False)}")
 
         # Detect "Not In-scope" markers in sample data
         scope_markers = []
@@ -426,62 +349,56 @@ def _build_analysis_prompt(
         if scope_markers:
             parts.append(f"⚠️ SCOPE NOTE DETECTED: \"{scope_markers[0]}\" — This sheet may be out of scope.")
 
-        # Highlight mandatory columns (marked with *)
         mandatory_cols = sheet.get("mandatory_columns", [])
         if mandatory_cols:
-            parts.append(f"MANDATORY columns (marked with * in header): {mandatory_cols}")
-            parts.append("These columns MUST have NOT NULL / mandatory rules. Generate at least one rule per mandatory column.")
+            parts.append(f"MANDATORY columns (marked with * in header): {mandatory_cols}. Each needs a NOT NULL rule.")
 
-        # Include color-code information
         color_info = sheet.get("color_codes", {})
         if color_info:
             parts.append(f"Cell/Column color codes detected: {json.dumps(color_info, default=str)}")
-            parts.append("Use the color coding as context — the user may reference colors in their instructions.")
 
-        sample_json = json.dumps(sheet["sample_data"], default=str, indent=2)
-        parts.append(f"Sample rows (up to 10):\n{sample_json}\n")
+        parts.append(f"Sample: first {len(sheet['sample_data'])} data rows as CSV:\n{_rows_as_csv(sheet)}")
 
     parts.append(
-        "Analyze the actual data structure and values above, then generate validation rules "
-        f"appropriate for {domain_info['label']}. "
-        "Use the real column names as field_name values. Infer table names from SAP conventions "
-        "or use 'CUSTOM' if not a standard SAP table. "
-        "Set sheet_name on every rule to the exact sheet name it applies to. "
+        f"Only the first {SAMPLE_ROWS} data rows of each sheet are shown; the full file may hold many more rows and "
+        "other values. Do not treat the values, lengths or uniqueness seen here as complete: do not limit a field to "
+        "the sampled values unless SAP defines that list.\n"
     )
-
-    # Count total mandatory columns across all sheets for minimum rule target
-    total_mandatory = sum(len(s.get("mandatory_columns", [])) for s in sheets_info)
-    total_columns = sum(len(s["columns"]) for s in sheets_info)
-
-    if len(sheets_info) > 1:
-        min_rules = max(5 * len(sheets_info), total_mandatory)
-        parts.append(
-            f"The file has {len(sheets_info)} sheets. Generate at least 5-10 rules PER SHEET "
-            f"(minimum {min_rules} total rules). Cover each sheet thoroughly."
-        )
-    else:
-        min_rules = max(10, total_mandatory)
-        parts.append(
-            f"Generate at least {min_rules} rules covering different aspects of the data. "
-            "More rules are better — be thorough and comprehensive."
-        )
-
-    if total_mandatory > 0:
-        parts.append(
-            f"\nIMPORTANT: There are {total_mandatory} mandatory columns (marked with *). "
-            "Generate AT LEAST one mandatory/NOT NULL rule for each of these columns. "
-            "Also consider format, range, and referential rules for these critical fields."
-        )
-
+    parts.append(
+        "TASK: rules for each of the columns above, one column at a time, plus rules that compare them where SAP links the "
+        "fields (quantity and unit, net and gross, dates). Use the column names exactly as field_name, set sheet_name to "
+        "the sheet. " + amount_text(0, 1)
+    )
     if user_prompt:
         parts.append(
-            f"\n\nADDITIONAL USER INSTRUCTIONS (follow these carefully — these take HIGHEST PRIORITY):\n{user_prompt}\n\n"
-            "IMPORTANT: If the user says to skip/exclude sheets with a certain color tab, "
-            "do NOT generate ANY rules for those sheets. "
-            "If the user mentions 'red sheets' or 'red tabs', refer to the SHEET TAB COLORS listed above."
+            f"\nUSER INSTRUCTIONS (highest priority):\n{user_prompt}\n"
+            "If the user excludes sheets by tab color ('red sheets', 'red tabs'), write no rules for those sheets; "
+            "the colors are listed above."
         )
-
     return "\n".join(parts)
+
+
+def _sheet_parts(sheets: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Group sheets for the AI calls: wide sheets are split by columns, small ones share a call."""
+    pieces = []
+    for sheet in sheets:
+        columns = sheet["columns"]
+        for start in range(0, max(len(columns), 1), _SAMPLE_COLUMNS_PER_CALL):
+            part = columns[start:start + _SAMPLE_COLUMNS_PER_CALL]
+            pieces.append({
+                **sheet, "columns": part, "all_columns": columns,
+                "descriptions": {c: d for c, d in sheet.get("descriptions", {}).items() if c in part},
+                "mandatory_columns": [c for c in sheet["mandatory_columns"] if c in part],
+                "color_codes": {k: {c: v for c, v in colors.items() if c in part}
+                                for k, colors in sheet["color_codes"].items()},
+            })
+    groups: list[list[dict[str, Any]]] = []
+    for piece in pieces:
+        if groups and sum(len(p["columns"]) for p in groups[-1]) + len(piece["columns"]) <= _SAMPLE_COLUMNS_PER_CALL:
+            groups[-1].append(piece)
+        else:
+            groups.append([piece])
+    return groups
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────
@@ -532,8 +449,9 @@ async def list_rules(
     rule_type: str | None = None,
     severity: str | None = None,
     search: str | None = None,
+    field: str | None = None,
 ) -> JSONResponse:
-    """List rules of a project with optional filters."""
+    """List rules of a project with optional filters; `field` also matches other known names of that SAP field."""
     project = _resolve_project(project_id)
     rules = rules_service.list_rules(
         project_id=project["project_id"],
@@ -544,6 +462,8 @@ async def list_rules(
         severity=severity,
         search=search,
     )
+    if field:
+        rules = [r for r in rules if same_field(field, r["field_name"] or "")]
     return JSONResponse({"status": "success", "data": rules, "total": len(rules)})
 
 
@@ -688,7 +608,7 @@ Return ONLY a valid JSON object (no markdown fences, no commentary, no extra tex
   "field_name":      "SAP field name (e.g. MATNR, LIFNR, STCD1)",
   "table_name":      "SAP table name (e.g. MARA, LFA1, KNA1)",
   "rule_type":       "mandatory | format | range | uniqueness | referential | consistency | completeness | custom",
-  "condition":       "Validation check (e.g. NOT NULL, REGEX MATCH, BETWEEN 1 AND 9999)",
+  "condition":       "What a valid row satisfies. Use only: NOT NULL; LENGTH <= 40; IN ('A','B'); >= 0; BETWEEN 1 AND 9999; REGEX MATCH ^[A-Z0-9]+$; UNIQUE (A, B); IS_VALID_DATE; EXISTS IN T006; NTGEW <= BRGEW; IF NTGEW > 0 THEN GEWEI IS NOT NULL; joined with AND / OR",
   "expected_value":  "Expected value/pattern/range (e.g. ^[A-Z0-9-]{1,18}$, 0001-9999)",
   "validation_code": "SQL SELECT that returns violating rows, e.g. SELECT rule_id, MATNR FROM MARA WHERE ...",
   "severity":        "critical | high | medium | low",
@@ -700,49 +620,21 @@ Use real SAP field/table names. Be accurate and specific.
 """
 
 
+def _one_object(raw: str) -> dict:
+    parsed = json.loads(_strip_json_fences(raw))
+    if isinstance(parsed, list) and parsed:
+        parsed = parsed[0]
+    if not isinstance(parsed, dict):
+        raise ValueError("the answer is not a JSON object")
+    return parsed
+
+
 async def _call_llm_for_single_rule(system_prompt: str, user_msg: str) -> dict:
     """Like _call_llm_for_rules but expects a single JSON object."""
-    from google import genai
-    from openai import OpenAI
-
-    if LLM_API_KEY:
-        try:
-            client = genai.Client(api_key=LLM_API_KEY)
-            resp = client.models.generate_content(
-                model=LLM_MODEL,
-                contents=user_msg,
-                config={"system_instruction": system_prompt, "temperature": 0.3},
-            )
-            raw = _strip_json_fences(resp.text)
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                return parsed
-            if isinstance(parsed, list) and parsed:
-                return parsed[0]
-        except Exception as exc:
-            logger.warning("Gemini single-rule call failed: %s", exc)
-
-    if DEEPSEEK_API_KEY:
-        try:
-            ds = OpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL)
-            resp = ds.chat.completions.create(
-                model=DEEPSEEK_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_msg},
-                ],
-                temperature=0.3,
-            )
-            raw = _strip_json_fences(resp.choices[0].message.content)
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                return parsed
-            if isinstance(parsed, list) and parsed:
-                return parsed[0]
-        except Exception as exc2:
-            logger.warning("DeepSeek single-rule call failed: %s", exc2)
-
-    raise HTTPException(503, "LLM service unavailable. Check API keys in .env.")
+    try:
+        return await run_in_threadpool(ai.complete, system_prompt, user_msg, json_output=True, accept=_one_object)
+    except ai.AIUnavailable as exc:
+        raise HTTPException(503, f"LLM service unavailable ({exc}). Check API keys in .env.") from exc
 
 
 @router.post("/generate-single")
@@ -821,7 +713,8 @@ async def check_clarification(req: ClarifyRequest) -> JSONResponse:
         f"Available sub-topics: {', '.join(domain_info['sub_topics'])}\n"
         f"Relevant SAP tables: {', '.join(domain_info['tables'])}\n\n"
         f"User's request:\n\"{req.prompt}\"\n\n"
-        + _data_profile_block(req.data_profile)
+        + (f"PROFILE OF THE USER'S FILE (already known, do not ask about it):\n{req.data_profile.strip()[:30_000]}\n\n"
+           if req.data_profile.strip() else "")
         + "Do you need to ask the user any clarifying questions before generating rules?"
     )
 
@@ -852,51 +745,27 @@ async def generate_rules(req: GenerateRulesRequest) -> JSONResponse:
     if not domain_info:
         raise HTTPException(400, f"Unknown SAP domain: '{req.domain}'. "
                             f"Valid domains: {list(SAP_DOMAINS.keys())}")
-    user_msg = _build_generate_prompt(
-        req.domain, domain_info, req.sub_topic, req.prompt, req.count
-    )
-    # Append clarification answers if provided
+    request = _request_text(domain_info, req.prompt, req.sub_topic)
     if req.clarifications:
-        qa_block = "\n".join(
-            f"Q: {c['question']}\nA: {c['answer']}" for c in req.clarifications
-        )
-        user_msg += f"\n\nCLARIFICATIONS PROVIDED BY USER:\n{qa_block}\n\nUse these answers to generate more precise and relevant rules."
+        request += "\nAnswers to questions about the request:\n" + "\n".join(
+            f"- {c['question']} → {c['answer']}" for c in req.clarifications)
 
     header, sheet_blocks = _split_profile(req.data_profile) if req.data_profile else ("", [])
-    failed_sheets: list[str] = []
-    if len(sheet_blocks) > 1:
-        # Multi-sheet profile: one LLM call per sheet so every sheet gets its own full rule set
-        rules: list[dict[str, Any]] = []
-        for name, block in sheet_blocks:
-            sheet_msg = (
-                user_msg
-                + f"\n\nSCOPE: Generate rules ONLY for sheet \"{name}\" and set sheet_name to \"{name}\".\n\n"
-                + _data_profile_block(f"{header}\n\n{block}")
-            )
-            try:
-                sheet_rules = await _call_llm_for_rules(_RULES_SYSTEM_PROMPT, sheet_msg)
-            except HTTPException as exc:
-                logger.warning("Rule generation failed for sheet %s: %s", name, exc.detail)
-                failed_sheets.append(name)
-                continue
-            for r in sheet_rules:
-                r["sheet_name"] = name
-            rules.extend(sheet_rules)
-        if not rules:
-            raise HTTPException(503, "LLM service unavailable — no rules generated for any sheet.")
+    if sheet_blocks:
+        calls = plan_profile_calls(request, header, sheet_blocks, req.prompt, req.count)
     else:
-        if req.data_profile:
-            user_msg += "\n\n" + _data_profile_block(req.data_profile)
-        rules = await _call_llm_for_rules(_RULES_SYSTEM_PROMPT, user_msg)
-        _assign_sheet_names(rules, {name: _profile_block_columns(block) for name, block in sheet_blocks})
-
-    for r in rules:
-        r.setdefault("domain", req.domain)
+        if req.data_profile:      # edited by hand: no sheet headings left
+            request += f"\n\nDATA PROFILE of the user's file:\n{req.data_profile.strip()}"
+        topics = [req.sub_topic] if req.sub_topic else domain_info["sub_topics"]
+        calls = plan_general_calls(request, topics, req.prompt, req.count)
+    outcome = await _generate(calls, req.domain, req.count, req.project_id)
+    for r in outcome["rules"]:
+        r["domain"], r["source"] = req.domain, "llm_generated"
         r.setdefault("sub_topic", req.sub_topic)
-        r.setdefault("source", "llm_generated")
     return JSONResponse({
-        "status": "success", "data": rules, "domain": req.domain,
-        "sheets": [name for name, _ in sheet_blocks], "failed_sheets": failed_sheets,
+        "status": "success", "data": outcome["rules"], "domain": req.domain,
+        "sheets": [name for name, _ in sheet_blocks], "failed_sheets": outcome["failed"],
+        "already_saved": outcome["already_saved"], "not_runnable": outcome["not_runnable"],
     })
 
 
@@ -1100,12 +969,15 @@ def _resolve_color(color_obj) -> str | None:
     return None
 
 
-def _extract_excel_metadata(content: bytes) -> dict[str, Any]:
+_FORMAT_ROWS = 6  # rows inspected for colours
+
+
+def _extract_excel_metadata(content: bytes | BinaryIO) -> dict[str, Any]:
     """Extract color codes, sheet tab colors, and formatting metadata from Excel."""
     metadata: dict[str, Any] = {}  # sheet_name -> {color_codes, header_colors, tab_color}
     try:
         # Use non-read-only for tab color access
-        wb = load_workbook(io.BytesIO(content), read_only=False, data_only=True)
+        wb = load_workbook(workbook_head(content, _FORMAT_ROWS), read_only=False, data_only=True)
         for sheet_name in wb.sheetnames:
             ws = wb[sheet_name]
             sheet_meta: dict[str, Any] = {"color_codes": {}, "header_colors": {}, "tab_color": ""}
@@ -1130,7 +1002,7 @@ def _extract_excel_metadata(content: bytes) -> dict[str, Any]:
 
             # Check a few data rows for cell coloring patterns
             row_colors: dict[str, set] = {}
-            for row_idx, row in enumerate(ws.iter_rows(min_row=2, max_row=6), start=2):
+            for row_idx, row in enumerate(ws.iter_rows(min_row=2, max_row=_FORMAT_ROWS), start=2):
                 for cell in row:
                     if cell.fill and cell.fill.fgColor:
                         lbl = _resolve_color(cell.fill.fgColor)
@@ -1162,8 +1034,9 @@ async def analyze_file(
     domain: str = Form(...),
     file: UploadFile = File(...),
     prompt: str = Form(""),
+    project_id: str = Form(""),
 ) -> JSONResponse:
-    """Upload a sample data file; analyze its structure and generate validation rules.
+    """Upload a data file of any size; the first rows of each sheet are used to generate validation rules.
 
     Supports multi-sheet Excel files, detects:
     - Columns marked with '*' as mandatory
@@ -1174,67 +1047,37 @@ async def analyze_file(
     if not domain_info:
         raise HTTPException(400, f"Unknown SAP domain: '{domain}'")
 
-    content = await file.read()
     filename = file.filename or ""
-
-    sheets_info: list[dict[str, Any]] = []
-    excel_metadata: dict[str, Any] = {}
+    lower = filename.lower()
+    if not lower.endswith((".xlsx", ".xls", ".csv")):
+        raise HTTPException(400, "Unsupported file format. Upload CSV or Excel (.xlsx/.xls).")
 
     try:
-        if filename.lower().endswith((".xlsx", ".xls")):
-            # Extract color/formatting metadata via openpyxl
-            excel_metadata = _extract_excel_metadata(content)
-
-            xls = pd.ExcelFile(io.BytesIO(content))
-            for sheet_name in xls.sheet_names:
-                df = pd.read_excel(xls, sheet_name=sheet_name, nrows=10)
-                columns = list(df.columns)
-
-                # Detect mandatory columns: headers containing '*'
-                mandatory_columns = [col for col in columns if "*" in str(col)]
-
-                # Get row count (read full sheet length)
-                df_full = pd.read_excel(xls, sheet_name=sheet_name)
-                row_count = len(df_full)
-
-                # Merge color info from openpyxl metadata
-                sheet_colors = {}
-                tab_color = ""
-                if sheet_name in excel_metadata:
-                    sm = excel_metadata[sheet_name]
-                    tab_color = sm.get("tab_color", "")
-                    if sm.get("header_colors"):
-                        sheet_colors["header_colors"] = sm["header_colors"]
-                    if sm.get("color_codes"):
-                        sheet_colors["cell_colors"] = sm["color_codes"]
-
-                sheets_info.append({
-                    "name": sheet_name,
-                    "columns": columns,
-                    "mandatory_columns": mandatory_columns,
-                    "tab_color": tab_color,
-                    "color_codes": sheet_colors,
-                    "row_count": row_count,
-                    "sample_data": df.head(10).fillna("").to_dict(orient="records"),
-                })
-        elif filename.lower().endswith(".csv"):
-            df = pd.read_csv(io.BytesIO(content), nrows=10)
-            columns = list(df.columns)
-            mandatory_columns = [col for col in columns if "*" in str(col)]
-            sheets_info.append({
-                "name": "Sheet1",
-                "columns": columns,
-                "mandatory_columns": mandatory_columns,
-                "color_codes": {},
-                "row_count": len(df),
-                "sample_data": df.head(10).fillna("").to_dict(orient="records"),
-            })
-        else:
-            raise HTTPException(400, "Unsupported file format. Upload CSV or Excel (.xlsx/.xls).")
-    except HTTPException:
-        raise
+        # Only the top rows are read, so a file of any size is fine
+        samples = await run_in_threadpool(read_sample, file.file, filename)
+        file.file.seek(0)
+        excel_metadata = (await run_in_threadpool(_extract_excel_metadata, file.file)
+                          if lower.endswith(".xlsx") else {})
     except Exception as exc:
         raise HTTPException(400, f"Could not read file: {exc}") from exc
+
+    sheets_info: list[dict[str, Any]] = []
+    for sample in samples:
+        meta = excel_metadata.get(sample["name"], {})
+        sheet_colors = {}
+        if meta.get("header_colors"):
+            sheet_colors["header_colors"] = meta["header_colors"]
+        if meta.get("color_codes"):
+            sheet_colors["cell_colors"] = meta["color_codes"]
+        sheets_info.append({
+            "name": sample["name"],
+            "columns": sample["columns"],
+            "descriptions": sample["descriptions"],
+            "mandatory_columns": [col for col in sample["columns"] if "*" in col],
+            "tab_color": meta.get("tab_color", ""),
+            "color_codes": sheet_colors,
+            "sample_data": sample["rows"],
+        })
 
     # ── Filter out sheets based on user instructions about tab colors ─────
     prompt_lower = (prompt or "").lower()
@@ -1283,43 +1126,16 @@ async def analyze_file(
     # Use filtered sheets for analysis (but keep all sheets_info for response metadata)
     analysis_sheets = filtered_sheets if filtered_sheets else sheets_info
 
-    # ── Process sheets in batches to avoid LLM token overflow ──────────────
-    BATCH_SIZE = 5  # max sheets per LLM call
-    all_rules: list[dict[str, Any]] = []
-
-    if len(analysis_sheets) <= BATCH_SIZE:
-        # Small file — single LLM call
-        user_msg = _build_analysis_prompt(domain_info, analysis_sheets, prompt)
-        all_rules = await _call_llm_for_rules(_RULES_SYSTEM_PROMPT, user_msg)
-        _assign_sheet_names(all_rules, {s["name"]: s["columns"] for s in analysis_sheets})
-    else:
-        # Large file — batch sheets and combine results
-        for batch_start in range(0, len(analysis_sheets), BATCH_SIZE):
-            batch = analysis_sheets[batch_start: batch_start + BATCH_SIZE]
-            batch_num = batch_start // BATCH_SIZE + 1
-            total_batches = (len(analysis_sheets) + BATCH_SIZE - 1) // BATCH_SIZE
-            batch_prompt = prompt
-            if total_batches > 1:
-                batch_prompt = (
-                    f"(Processing batch {batch_num}/{total_batches} — sheets: "
-                    f"{', '.join(s['name'] for s in batch)})\n\n"
-                    + (prompt or "")
-                )
-            user_msg = _build_analysis_prompt(domain_info, batch, batch_prompt)
-            try:
-                batch_rules = await _call_llm_for_rules(_RULES_SYSTEM_PROMPT, user_msg)
-                _assign_sheet_names(batch_rules, {s["name"]: s["columns"] for s in batch})
-                all_rules.extend(batch_rules)
-                logger.info(
-                    "Batch %d/%d: generated %d rules for sheets %s",
-                    batch_num, total_batches, len(batch_rules),
-                    [s["name"] for s in batch],
-                )
-            except Exception as exc:
-                logger.warning("Batch %d/%d failed: %s — continuing.", batch_num, total_batches, exc)
-
-    if not all_rules:
-        raise HTTPException(503, "Could not generate rules. LLM service may be unavailable or the file is too complex.")
+    calls = [
+        Call(", ".join(dict.fromkeys(p["name"] for p in group)), group[0]["name"] if len(group) == 1 else "",
+             group[0]["all_columns"] if len(group) == 1 else [], _build_analysis_prompt(domain_info, group, prompt))
+        for group in _sheet_parts(analysis_sheets)
+    ]
+    outcome = await _generate(calls, domain, 0, project_id)
+    all_rules = outcome["rules"]
+    _assign_sheet_names(all_rules, {s["name"]: s["columns"] for s in analysis_sheets})
+    if not all_rules and not outcome["already_saved"]:
+        raise HTTPException(503, "Could not generate rules. The AI service may be unavailable or the file is too complex.")
 
     for r in all_rules:
         r.setdefault("domain", domain)
@@ -1337,7 +1153,7 @@ async def analyze_file(
 
     # 1. File overview
     summary_steps.append(
-        f"Loaded **{filename}** — {len(sheets_info)} sheet(s), "
+        f"Read the first {SAMPLE_ROWS} data rows per sheet of **{filename}** — {len(sheets_info)} sheet(s), "
         f"{len(list(dict.fromkeys(all_columns)))} unique columns detected."
     )
 
@@ -1409,12 +1225,13 @@ async def analyze_file(
     else:
         summary_steps.append("No specific instructions provided — generated rules using default analysis.")
 
-    # 7. Batch processing info
-    if len(analysis_sheets) > 5:
-        total_batches = (len(analysis_sheets) + 4) // 5
-        summary_steps.append(
-            f"Processed in **{total_batches} batches** (5 sheets per batch) to ensure quality."
-        )
+    # 7. How it was generated
+    if len(calls) > 1:
+        summary_steps.append(f"Generated in **{len(calls)} parts** of a few columns each, so every column is covered.")
+    if outcome["failed"]:
+        summary_steps.append(f"**No answer for**: {', '.join(outcome['failed'])}. Try again for these.")
+    if outcome["already_saved"]:
+        summary_steps.append(f"Left out {outcome['already_saved']} rule(s) that are already in your library.")
 
     # 8. Results
     severity_counts: dict[str, int] = {}

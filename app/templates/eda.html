@@ -61,6 +61,10 @@
     .btn-secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
     .btn-secondary:hover { border-color: var(--sap-blue); color: var(--sap-blue); }
     .btn:disabled { opacity: .5; cursor: default; }
+    .progress { margin: .75rem 0; }
+    .progress-track { height: 10px; border-radius: 5px; background: #E4EAF1; overflow: hidden; }
+    .progress-fill { height: 100%; width: 0; border-radius: 5px; background: var(--sap-blue); transition: width .3s linear; }
+    .progress-text { display: flex; justify-content: space-between; gap: 1rem; margin-top: .35rem; }
     .spin { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -191,6 +195,22 @@
     .duplicate-results { margin-top: 1rem; }
     .duplicate-summary { margin-bottom: .6rem; }
     @media (max-width: 700px) { .duplicate-filter { grid-template-columns: 1fr; } }
+
+    /* Pre-checks & SAP rules runner */
+    .pc-run { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: .75rem; }
+    .pc-run label { display: inline-flex; align-items: center; gap: .35rem; font-size: .84rem; cursor: pointer; }
+    .pc-status { display: inline-block; font-size: .66rem; font-weight: 700; text-transform: uppercase; padding: .12rem .45rem; border-radius: 4px; white-space: nowrap; }
+    .pc-status.failed { background: var(--danger-pale); color: var(--danger); }
+    .pc-status.passed { background: var(--success-pale); color: var(--success); }
+    .pc-status.not_run { background: #eef2f7; color: var(--text-muted); }
+    .pc-status.info { background: var(--sap-blue-pale); color: var(--sap-blue); }
+    .pc-link { background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: var(--sap-blue); text-decoration: underline; cursor: pointer; }
+    .pc-cond { font-family: var(--mono); font-size: .7rem; color: var(--text-muted); max-width: 420px; overflow-wrap: anywhere; }
+    .pc-sub { width: auto; margin: .25rem 0; }
+    .pc-sub th { position: static; }
+    .pc-note { padding: .5rem .75rem; margin-bottom: .75rem; border-radius: var(--radius); background: var(--warning-pale); color: #8a4508; font-size: .8rem; }
+    #pc-dialog { width: min(1150px, 94vw); max-height: 88vh; margin: auto; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+    #pc-dialog::backdrop { background: rgba(0,0,0,.4); }
   </style>
 </head>
 <body>
@@ -232,6 +252,7 @@
         <button class="btn btn-primary" id="run-btn" onclick="runProfile()" disabled>Run Profiling</button>
         <span class="muted" id="run-status"></span>
       </div>
+      <div class="progress hide" id="progress"></div>
     </div>
   </section>
 
@@ -305,12 +326,51 @@
       </section>
     </div>
 
+    <!-- Pre-checks & SAP rules runner -->
+    <section class="card" id="precheck-card">
+      <div class="card-head">
+        <h3>Pre-checks &amp; SAP Rules</h3>
+        <span class="muted" id="pc-subtitle"></span>
+        <button class="btn btn-secondary" style="margin-left:auto" id="pc-download" onclick="downloadReport(this)" disabled>&#8681; Download Excel Report</button>
+      </div>
+      <div class="card-body">
+        <div class="pc-run">
+          <label><input type="checkbox" id="pc-material" checked /> Material Master pre-checks</label>
+          <label><input type="checkbox" id="pc-rules" checked /> SAP rules</label>
+          <select id="pc-domain" aria-label="SAP rules domain"><option value="">All domains</option></select>
+          <button class="btn btn-primary" id="pc-run-btn" onclick="runPrechecks()">Run checks</button>
+          <span class="muted" id="pc-file-status"></span>
+        </div>
+        <div class="progress hide" id="pc-progress"></div>
+        <div id="pc-notes"></div>
+        <div id="pc-results" class="hide">
+          <div class="q-chips" id="pc-chips"></div>
+          <div class="q-filters">
+            <select id="pc-source" aria-label="Check source" onchange="renderPrechecks()">
+              <option value="">Pre-checks and rules</option><option value="precheck">Material pre-checks</option><option value="rule">SAP rules</option>
+            </select>
+            <input type="text" id="pc-search" aria-label="Search checks" placeholder="Search field, check, sheet or condition…" oninput="renderPrechecks()" />
+          </div>
+          <div class="tbl-wrap" style="max-height:60vh">
+            <table>
+              <thead><tr>
+                <th>Status</th><th>ID</th><th>Field</th><th>Check</th><th>SAP Rules</th><th>Severity</th><th>Sheet</th>
+                <th>Total</th><th>Unique</th><th>Errors</th><th>By material type / values</th>
+              </tr></thead>
+              <tbody id="pc-body"></tbody>
+            </table>
+          </div>
+          <div class="muted" id="pc-empty" style="padding:.8rem 0"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- Normalization & anomaly report -->
     <section class="card" id="quality-card">
       <div class="card-head">
         <h3>Normalization &amp; Anomaly Report</h3>
         <span class="muted" id="q-subtitle"></span>
-        <button class="btn btn-secondary" style="margin-left:auto" id="q-download" onclick="downloadReport()">&#8681; Download Excel Report</button>
+        <button class="btn btn-secondary" style="margin-left:auto" id="q-download" onclick="downloadReport(this)">&#8681; Download Excel Report</button>
       </div>
       <div class="card-body">
         <div class="q-chips" id="q-chips"></div>
@@ -356,6 +416,27 @@
   </section>
 </main>
 
+<dialog id="pc-dialog" aria-labelledby="pc-dialog-title">
+  <div class="card-head">
+    <h3 id="pc-dialog-title"></h3>
+    <button class="btn btn-secondary" style="margin-left:auto" id="pc-export" onclick="exportRecords()">&#8681; Download these records</button>
+    <button class="btn btn-secondary" onclick="document.getElementById('pc-dialog').close()">Close</button>
+  </div>
+  <div class="card-body">
+    <div class="tbl-wrap" style="max-height:62vh">
+      <table>
+        <thead><tr><th>Sheet</th><th>Row</th><th>Material / Key</th><th>Material Type</th><th>Value</th><th>Detail</th></tr></thead>
+        <tbody id="pc-records"></tbody>
+      </table>
+    </div>
+    <div class="key-duplicate-pages">
+      <span class="muted" id="pc-page-info"></span>
+      <button id="pc-prev" onclick="loadRecords(PC.page - 1)">Previous</button>
+      <button id="pc-next" onclick="loadRecords(PC.page + 1)">Next</button>
+    </div>
+  </div>
+</dialog>
+
 <script>
 'use strict';
 
@@ -387,25 +468,91 @@ function stage(file) {
   S.profileFile = S.profile && file.name === S.profile.filename ? file : null;
   document.getElementById('drop-label').textContent = `📎 ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`;
   document.getElementById('run-btn').disabled = false;
-  if (S.profile) renderCustomDuplicateCheck();
+  if (S.profile) { renderCustomDuplicateCheck(); renderPrecheckFile(); }
+}
+
+// The upload, if there is one, fills the first part of the bar; the server's own progress fills the rest
+const UPLOAD_SHARE = 0.05;
+const newJobId = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
+
+function postWithProgress(url, form, onUpload) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.upload.onprogress = e => { if (e.lengthComputable) onUpload(e.loaded, e.total); };
+    xhr.onerror = () => reject(new Error('The connection to the server was lost.'));
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch { /* not JSON: reported by status below */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error((typeof data.detail === 'string' && data.detail) || data.message || `HTTP ${xhr.status}`));
+    };
+    xhr.send(form);
+  });
+}
+
+function startProgress(boxId, label, job, hasUpload) {
+  const box = document.getElementById(boxId), started = performance.now(), share = hasUpload ? UPLOAD_SHARE : 0;
+  box.innerHTML = `<div class="progress-track" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill"></div></div>
+    <div class="progress-text muted"><span class="progress-message"></span><span class="progress-numbers" style="white-space:nowrap"></span></div>`;
+  const el = name => box.querySelector('.progress-' + name);
+  let step = { done: 0, until: 0, seconds: 0, message: hasUpload ? 'Uploading' : 'Starting' };
+  let since = started, shown = 0, uploaded = !hasUpload, running = true;
+  const clock = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+  const set = next => { if (next.message !== step.message || next.done !== step.done) since = performance.now(); step = next; draw(); };
+  function draw() {
+    // Inside a step that cannot report, approach its end over the expected time without reaching it
+    const part = step.seconds ? 1 - Math.exp(-2 * (performance.now() - since) / 1000 / step.seconds) : 0;
+    shown = Math.max(shown, step.done + (step.until - step.done) * part);
+    const percent = Math.min(99, Math.floor(shown * 100));
+    el('fill').style.width = `${Math.min(99, shown * 100)}%`;
+    el('track').setAttribute('aria-valuenow', percent);
+    el('message').textContent = step.message;
+    el('numbers').textContent = `${percent}% · ${clock(performance.now() - started)}`;
+  }
+  async function poll() {
+    while (running) {
+      await new Promise(r => setTimeout(r, 700));
+      if (!uploaded || !running) continue;
+      try {
+        const p = (await (await fetch(`/eda/progress/${job}`)).json()).data;
+        if (p && running) set({ ...p, done: share + (1 - share) * p.done, until: share + (1 - share) * p.until });
+      } catch { /* the server can be too busy to answer; the bar keeps its last step */ }
+    }
+  }
+  box.classList.remove('hide');
+  draw();
+  const timer = setInterval(draw, 300);
+  poll();
+  return {
+    upload(loaded, total) {
+      uploaded = loaded >= total;
+      const mb = n => (n / 1048576).toFixed(1);
+      set({ done: share * loaded / total, until: share, seconds: 0,
+            message: uploaded ? 'File uploaded; starting' : `Uploading ${mb(loaded)} of ${mb(total)} MB` });
+    },
+    stop() { running = false; clearInterval(timer); box.classList.add('hide'); },
+  };
 }
 
 async function runProfile() {
   if (!S.file) return;
   const btn = document.getElementById('run-btn');
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Profiling…';
-  const started = performance.now();
+  document.getElementById('run-status').textContent = '';
+  const started = performance.now(), job = newJobId(), file = S.file;
+  const progress = startProgress('progress', 'Profiling progress', job, true);
   try {
-    const fd = new FormData(); fd.append('file', S.file); fd.append('project_id', PROJECT_ID);
-    const r = await fetch('/eda/profile', { method: 'POST', body: fd });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || data.message || `HTTP ${r.status}`);
-    showProfile(data, S.file);
+    const fd = new FormData();
+    fd.append('file', file); fd.append('project_id', PROJECT_ID); fd.append('job', job);
+    const data = await postWithProgress('/eda/profile', fd, progress.upload);
+    showProfile(data, file);
     document.getElementById('run-status').textContent = `Done in ${((performance.now() - started) / 1000).toFixed(1)}s — saved to history`;
     loadHistory();
   } catch (e) {
     toast('Profiling failed: ' + e.message, 'error');
   } finally {
+    progress.stop();
     btn.disabled = false; btn.textContent = 'Run Profiling';
   }
 }
@@ -413,6 +560,7 @@ async function runProfile() {
 function showProfile(data, sourceFile = null) {
   S.profile = data.data; S.prompt = data.prompt; S.historyId = data.history?.profile_id || null;
   S.profileFile = sourceFile;
+  S.fileStored = Boolean(data.history?.file_hash);
   S.duplicateFields = {};
   S.duplicateSheet = null;
   S.detailTab = 'columns';
@@ -420,7 +568,7 @@ function showProfile(data, sourceFile = null) {
   S.selected = new Set(S.profile.sheets.filter(s => !s.scope_note && s.rows > 0).map(s => s.name));
   S.active = S.profile.sheets[0]?.name || null;
   document.getElementById('results').classList.remove('hide');
-  renderKpis(); renderSheets(); renderSheet(); renderQualityFilters(); renderQuality(); rebuildPrompt(); renderHistory(); setDetailTab('columns');
+  renderKpis(); renderSheets(); renderSheet(); renderQualityFilters(); renderQuality(); rebuildPrompt(); renderHistory(); setDetailTab('columns'); loadPrechecks();
 }
 
 // ── History ───────────────────────────────────────────────────────────────────
@@ -539,6 +687,7 @@ function renderSheet() {
   if (!s) return;
   document.getElementById('sheet-title').textContent = `Columns — ${s.name}`;
   const flags = [];
+  if (s.label_row_skipped) flags.push('<span class="flag" title="Row 2 holds field descriptions, not data">Description row 2 skipped</span>');
   if (s.tab_color) flags.push(`<span class="flag">Tab color: ${esc(s.tab_color)}</span>`);
   if (s.scope_note) flags.push(`<span class="flag warn">Scope note: ${esc(s.scope_note)}</span>`);
   const keyColumns = s.primary_key_columns || [];
@@ -620,8 +769,8 @@ function renderCustomDuplicateCheck() {
 
   const status = document.getElementById('duplicate-file-status');
   const button = document.getElementById('duplicate-check-btn');
-  if (S.profileFile) {
-    status.textContent = `Source file ready: ${S.profileFile.name}`;
+  if (S.fileStored || S.profileFile) {
+    status.textContent = S.fileStored ? 'Uses the saved file; no upload needed.' : `Source file ready: ${S.profileFile.name}`;
     button.disabled = false;
   } else {
     status.textContent = `Re-select "${S.profile.filename}" above to run this check on a saved profile.`;
@@ -650,7 +799,7 @@ function selectAllDuplicateFields(selected) {
 }
 
 async function runCustomDuplicateCheck() {
-  if (!S.profileFile) {
+  if (!S.fileStored && !S.profileFile) {
     toast('Select the source file for this profile first.', 'error');
     return;
   }
@@ -666,17 +815,20 @@ async function runCustomDuplicateCheck() {
   button.innerHTML = '<span class="spin"></span> Checking…';
   try {
     const form = new FormData();
-    form.append('file', S.profileFile);
+    if (!S.fileStored) form.append('file', S.profileFile);
+    form.append('project_id', PROJECT_ID);
     form.append('sheet', S.active);
     fields.forEach(field => form.append('fields', field));
-    const response = await fetch('/eda/duplicate-check', { method: 'POST', body: form });
+    const response = await fetch(`/eda/history/${encodeURIComponent(S.historyId)}/duplicate-check`, { method: 'POST', body: form });
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+    S.fileStored = true;
     renderCustomDuplicateResults(payload.data);
+    renderPrecheckFile();
   } catch (error) {
     toast('Duplicate check failed: ' + error.message, 'error');
   } finally {
-    button.disabled = !S.profileFile;
+    button.disabled = !S.fileStored && !S.profileFile;
     button.textContent = 'Check duplicates';
   }
 }
@@ -826,12 +978,11 @@ function renderQuality() {
     : (rows.length === 0 ? 'No findings match the current filters.' : '');
 }
 
-async function downloadReport() {
-  if (!S.historyId) return;
-  const btn = document.getElementById('q-download');
+async function saveDownload(url, btn, fallback) {
+  const label = btn.innerHTML;
   btn.disabled = true; btn.textContent = 'Preparing…';
   try {
-    const r = await fetch(`/eda/history/${encodeURIComponent(S.historyId)}/report?${PQ}`);
+    const r = await fetch(url);
     if (!r.ok) {
       const err = await r.json().catch(() => ({}));
       throw new Error(err.detail || `HTTP ${r.status}`);
@@ -839,15 +990,156 @@ async function downloadReport() {
     const match = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(await r.blob());
-    a.download = match ? match[1] : 'Normalization_Report.xlsx';
+    a.download = match ? match[1] : fallback;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    toast('Report downloaded.', 'success');
+    toast('Excel file downloaded.', 'success');
   } catch (e) {
     toast('Download failed: ' + e.message, 'error');
   } finally {
-    btn.disabled = false; btn.innerHTML = '&#8681; Download Excel Report';
+    btn.disabled = false; btn.innerHTML = label;
   }
+}
+
+function downloadReport(btn) {
+  if (S.historyId) saveDownload(`/eda/history/${encodeURIComponent(S.historyId)}/report?${PQ}`, btn, 'Profiling_Report.xlsx');
+}
+
+// ── Pre-checks & SAP rules ────────────────────────────────────────────
+const PC = { run: null, status: '', shown: [], check: null, bucket: '', page: 1 };
+const PC_STATUS = { failed: 'Failed', passed: 'Passed', not_run: 'Not run', info: 'Count' };
+const pcUrl = path => `/eda/history/${encodeURIComponent(S.historyId)}/prechecks${path}`;
+
+function renderPrecheckFile() {
+  const ready = S.fileStored || Boolean(S.profileFile);
+  document.getElementById('pc-run-btn').disabled = !ready || !S.historyId;
+  document.getElementById('pc-file-status').textContent = ready
+    ? (S.fileStored ? 'Uses the saved file; no upload needed.' : `File: ${S.profileFile.name}`)
+    : `Select ${S.profile?.filename || 'the profiled file'} once more in the upload box. It is then saved for later runs.`;
+}
+
+async function loadPrechecks() {
+  const id = S.historyId;
+  setPrecheckRun(null);
+  renderPrecheckFile();
+  if (!id) return;
+  try {
+    const r = await fetch(pcUrl('?' + PQ));
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    if (id === S.historyId) setPrecheckRun(data.data);
+  } catch (e) { toast('Could not load pre-checks: ' + e.message, 'error'); }
+}
+
+async function runPrechecks() {
+  const material = document.getElementById('pc-material').checked, rules = document.getElementById('pc-rules').checked;
+  if (!material && !rules) { toast('Select material pre-checks, SAP rules or both.', 'error'); return; }
+  const btn = document.getElementById('pc-run-btn'), id = S.historyId;
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Running…';
+  const job = newJobId(), progress = startProgress('pc-progress', 'Checks progress', job, !S.fileStored);
+  try {
+    const fd = new FormData();
+    if (!S.fileStored) fd.append('file', S.profileFile);
+    fd.append('project_id', PROJECT_ID);
+    fd.append('material', material); fd.append('sap_rules', rules);
+    fd.append('domain', document.getElementById('pc-domain').value);
+    fd.append('job', job);
+    const data = await postWithProgress(pcUrl(''), fd, S.fileStored ? () => {} : progress.upload);
+    if (id === S.historyId) { S.fileStored = true; setPrecheckRun(data.data); renderCustomDuplicateCheck(); }
+    toast('Checks finished.', 'success');
+  } catch (e) {
+    toast('Checks failed to run: ' + e.message, 'error');
+  } finally {
+    progress.stop();
+    btn.textContent = 'Run checks'; renderPrecheckFile();
+  }
+}
+
+function setPrecheckRun(run) {
+  PC.run = run;
+  PC.status = run?.summary.failed ? 'failed' : '';
+  document.getElementById('pc-results').classList.toggle('hide', !run);
+  document.getElementById('pc-download').disabled = !run;
+  document.getElementById('pc-subtitle').textContent = run
+    ? ` — last run ${new Date(run.created_at).toLocaleString()}` : ' — computed locally, no AI';
+  document.getElementById('pc-notes').innerHTML = (run?.options.notes || []).map(n => `<div class="pc-note">${esc(n)}</div>`).join('');
+  if (run) renderPrechecks();
+}
+
+function renderPrechecks() {
+  const source = document.getElementById('pc-source').value, q = document.getElementById('pc-search').value.trim().toLowerCase();
+  const pool = PC.run.results.filter(r => (!source || r.source === source) &&
+    (!q || [r.id, r.name, r.field, r.sheet, r.group, r.condition, r.reason].some(v => String(v || '').toLowerCase().includes(q))));
+  const chips = [['', 'All', pool.length], ...Object.entries(PC_STATUS).map(([k, l]) => [k, l, pool.filter(r => r.status === k).length])];
+  document.getElementById('pc-chips').innerHTML = chips.map(([k, l, n]) =>
+    `<button class="q-chip ${PC.status === k ? 'active' : ''}" aria-pressed="${PC.status === k}" onclick="PC.status='${k}';renderPrechecks()">${l}<b>${n}</b></button>`).join('');
+  PC.shown = pool.filter(r => !PC.status || r.status === PC.status);
+  document.getElementById('pc-body').innerHTML = PC.shown.map((r, i) => {
+    const ran = r.status !== 'not_run';
+    const errors = !ran || r.kind === 'count' ? '—' : r.error_count
+      ? `<button class="pc-link" onclick="openRecords(${i})" title="Show these records">${fmt(r.error_count)}</button>` : '0';
+    return `<tr>
+      <td><span class="pc-status ${r.status}">${PC_STATUS[r.status]}</span></td>
+      <td class="mono">${esc(r.id)}</td><td class="col-name">${esc(r.field)}</td>
+      <td>${esc(r.name)}${r.condition ? `<div class="pc-cond">${esc(r.condition.length > 160 ? r.condition.slice(0, 160) + '…' : r.condition)}</div>` : ''}${r.reason ? `<div class="muted">${esc(r.reason)}</div>` : ''}</td>
+      <td style="white-space:nowrap"><a href="${esc(r.rule_ref)}" target="_blank" rel="noopener" title="${r.source === 'rule' ? 'Open this rule in SAP Rules' : `Open the saved SAP rules for ${esc(r.field)}`}">${r.source === 'rule' ? 'Open rule' : 'Field rules'} ↗</a></td>
+      <td>${r.kind === 'count' ? '—' : `<span class="sev ${r.severity === 'critical' ? 'high' : esc(r.severity)}">${esc(r.severity)}</span>`}</td>
+      <td>${esc(r.sheet) || '—'}</td>
+      <td>${ran ? fmt(r.total) : '—'}</td><td>${ran ? fmt(r.unique) : '—'}</td><td>${errors}</td>
+      <td>${ran ? precheckBreakdown(r, i) : '—'}</td>
+    </tr>`;
+  }).join('');
+  document.getElementById('pc-empty').textContent = PC.shown.length ? '' : 'No checks match the current filters.';
+}
+
+function precheckBreakdown(r, i) {
+  const types = o => Object.entries(o).map(([t, n]) => `${esc(t)}: ${fmt(n)}`).join(', ');
+  if (r.kind === 'count') {
+    const dups = r.breakdown.some(b => b.duplicates !== undefined);
+    return `<details><summary>${fmt(r.breakdown.length)} value${r.breakdown.length !== 1 ? 's' : ''} · ${fmt(r.blank_count)} blank</summary>
+      <table class="pc-sub"><thead><tr><th>Value</th><th>Records</th>${dups ? '<th>Duplicates</th>' : ''}<th>By material type</th></tr></thead><tbody>
+      ${r.breakdown.map((b, j) => `<tr><td>${esc(b.value)}</td>
+        <td>${b.linked ? `<button class="pc-link" onclick="openRecords(${i}, ${j})">${fmt(b.count)}</button>` : fmt(b.count)}</td>
+        ${dups ? `<td>${fmt(b.duplicates || 0)}</td>` : ''}<td>${types(b.by_type)}</td></tr>`).join('')}
+      </tbody></table>${r.breakdown_truncated ? '<div class="muted">Only the most frequent values are listed.</div>' : ''}</details>`;
+  }
+  const failing = r.by_type.filter(t => t.errors);
+  if (!failing.length) return '—';
+  const line = t => `${esc(t.type)}: <b>${fmt(t.errors)}</b> of ${fmt(t.total)}`;
+  return failing.length <= 3 ? failing.map(line).join('<br/>')
+    : `<details><summary>${failing.length} material types</summary>${failing.map(line).join('<br/>')}</details>`;
+}
+
+function openRecords(i, j) {
+  PC.check = PC.shown[i];
+  PC.bucket = j === undefined ? '' : PC.check.breakdown[j].value;
+  document.getElementById('pc-dialog-title').textContent = `${PC.check.name}${PC.bucket ? ': ' + PC.bucket : ''}`;
+  document.getElementById('pc-records').innerHTML = '';
+  document.getElementById('pc-dialog').showModal();
+  loadRecords(1);
+}
+
+const recordQuery = () => `check=${encodeURIComponent(PC.check.key)}&bucket=${encodeURIComponent(PC.bucket)}&${PQ}`;
+
+async function loadRecords(page) {
+  try {
+    const r = await fetch(pcUrl(`/records?${recordQuery()}&page=${page}`));
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    PC.page = data.page;
+    const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+    const count = PC.bucket ? PC.check.breakdown.find(b => b.value === PC.bucket).count : PC.check.error_count;
+    document.getElementById('pc-records').innerHTML = data.data.map(x => `<tr>
+      <td>${esc(x.sheet)}</td><td>${x.row_no}</td><td class="mono">${esc(x.object_key)}</td><td>${esc(x.material_type)}</td>
+      <td class="mono">${esc(x.value) || '<span class="muted">(blank)</span>'}</td><td>${esc(x.detail) || '—'}</td></tr>`).join('');
+    document.getElementById('pc-page-info').textContent = `${data.total < count ? `First ${fmt(data.total)} of ${fmt(count)}` : fmt(data.total)} records · page ${data.page} of ${pages}`;
+    document.getElementById('pc-prev').disabled = data.page <= 1;
+    document.getElementById('pc-next').disabled = data.page >= pages;
+  } catch (e) { toast('Could not load records: ' + e.message, 'error'); }
+}
+
+function exportRecords() {
+  saveDownload(pcUrl('/records/export?' + recordQuery()), document.getElementById('pc-export'), 'Records.xlsx');
 }
 
 // ── Prompt context ────────────────────────────────────────────────────
@@ -900,8 +1192,11 @@ function sendToRules() {
   loadHistory();
   try {
     const r = await (await fetch('/rules/domains?' + PQ)).json();
-    const sel = document.getElementById('domain');
-    (r.data || []).forEach(d => { const o = document.createElement('option'); o.value = d.id; o.textContent = d.label; sel.appendChild(o); });
+    const sel = document.getElementById('domain'), runner = document.getElementById('pc-domain');
+    (r.data || []).forEach(d => {
+      sel.appendChild(new Option(d.label, d.id));
+      if (d.rule_count) runner.appendChild(new Option(`${d.label} (${d.rule_count})`, d.id));
+    });
   } catch (_) {}
 })();
 </script>

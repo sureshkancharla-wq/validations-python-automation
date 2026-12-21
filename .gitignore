@@ -6,3 +6,4 @@ data/outputs/
 *.pyc
 *.xlsx
 venv/
+.frame_cache/
