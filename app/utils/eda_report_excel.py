@@ -12,6 +12,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.hyperlink import Hyperlink
 from openpyxl.worksheet.worksheet import Worksheet
 
+from app.utils.precheck_report_excel import add_precheck_sheets, clean_text
 from app.utils.rules_excel import (
     _BAND, _BOX, _BRAND, _MUTED, _apply_severity, _page_setup, _safe_sheet_name,
     _style_body_cell, _write_header, _write_title,
@@ -26,7 +27,7 @@ _COLUMNS: list[tuple[str, int, bool]] = [
 
 def _finding_values(i: int, f: dict[str, Any], include_sheet: bool) -> list[Any]:
     rows = ", ".join(str(e["row"]) for e in f["examples"] if e.get("row"))
-    values = "\n".join(f"\"{e['value']}\"" + (f"  (row {e['row']})" if e.get("row") else "") for e in f["examples"])
+    values = "\n".join(f"\"{clean_text(e['value'])}\"" + (f"  (row {e['row']})" if e.get("row") else "") for e in f["examples"])
     out = [i, f["severity"].title(), f["category"], f["column"], f["issue"], f["count"],
            f["pct"] / 100 if f.get("pct") else None, rows, values, f["fix"]]
     if include_sheet:
@@ -60,7 +61,8 @@ def _findings_sheet(
     _page_setup(ws, header_row)
 
 
-def _summary(ws: Worksheet, profile: dict[str, Any], sheet_links: list[tuple[str, str, list[dict[str, Any]]]]) -> None:
+def _summary(ws: Worksheet, profile: dict[str, Any], sheet_links: list[tuple[str, str, list[dict[str, Any]]]],
+             run: dict[str, Any] | None = None) -> None:
     q = profile["quality"]
     s = q["summary"]
     _write_title(ws, "Data Normalization & Anomaly Report",
@@ -74,6 +76,11 @@ def _summary(ws: Worksheet, profile: dict[str, Any], sheet_links: list[tuple[str
         ("Affected values", f"{s['affected_values']:,}"),
         ("Columns affected", s["columns_affected"]),
     ]
+    if run:
+        rs = run["summary"]
+        info.append(("Pre-checks & SAP rules", f"{rs['failed']} failed / {rs['passed']} passed / {rs['not_run']} not run"))
+    else:
+        info.append(("Pre-checks & SAP rules", "Not run for this profile"))
     for off, (k, v) in enumerate(info):
         r = 4 + off
         kc = ws.cell(row=r, column=1, value=k)
@@ -115,13 +122,17 @@ def _summary(ws: Worksheet, profile: dict[str, Any], sheet_links: list[tuple[str
     _page_setup(ws, hr)
 
 
-def build_quality_workbook(profile: dict[str, Any]) -> bytes:
-    """Summary + one worksheet of findings per source sheet (+ Cross-Sheet), plus an All Findings sheet."""
+def build_quality_workbook(
+    profile: dict[str, Any], run: dict[str, Any] | None = None, failing: list[dict[str, Any]] | None = None,
+) -> bytes:
+    """Summary + pre-check sheets (when a run is given) + one worksheet of findings per source sheet (+ Cross-Sheet), plus an All Findings sheet."""
     findings = profile["quality"]["findings"]
     wb = Workbook()
     summary_ws = wb.active
     summary_ws.title = "Summary"
     used = {"summary", "all findings"}
+    if run:
+        add_precheck_sheets(wb, run, failing or [], profile["filename"], used)
 
     groups = [sh["name"] for sh in profile["sheets"]]
     if any(f["sheet"] == "(cross-sheet)" or f["category"] == "Referential mismatch" for f in findings):
@@ -142,7 +153,7 @@ def build_quality_workbook(profile: dict[str, Any]) -> bytes:
     _findings_sheet(all_ws, "All Findings", f"File: {profile['filename']}   |   Findings: {len(findings)}",
                     findings, include_sheet=True)
 
-    _summary(summary_ws, profile, links)
+    _summary(summary_ws, profile, links, run)
     wb.properties.title = f"Normalization report — {profile['filename']}"
     buf = io.BytesIO()
     wb.save(buf)

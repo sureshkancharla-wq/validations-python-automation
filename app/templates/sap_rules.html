@@ -1474,7 +1474,7 @@
     <div id="chat-toolbar" class="hidden">
       <button class="toolbar-btn" onclick="document.getElementById('file-input').click()">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-        Upload Sample Data
+        Upload Data File
       </button>
       <select id="subtopic-select" title="Filter by sub-topic">
         <option value="">All Sub-topics</option>
@@ -1522,6 +1522,10 @@
           <span id="expand-all-label">Expand All</span>
         </button>
       </div>
+    </div>
+    <div id="link-filter" role="status" style="display:none;align-items:center;gap:.5rem;padding:.5rem .75rem;font-size:.76rem;background:var(--sap-blue-pale);border-bottom:1px solid var(--border)">
+      <span id="link-filter-text" style="flex:1"></span>
+      <button class="icon-btn" onclick="clearLinkFilter()" style="font-size:.7rem;white-space:nowrap;width:auto;padding:.3rem .5rem;border:1px solid var(--border);border-radius:var(--radius)">Show all</button>
     </div>
     <div class="rules-tbl-wrap">
       <table class="rules-tbl">
@@ -1638,7 +1642,7 @@ function activeProjectInfo() {
 async function loadProjects() {
   const res = await api('GET', '/rules/projects');
   state.projects = res.data || [];
-  const saved = localStorage.getItem(PROJECT_STORAGE_KEY);
+  const saved = new URLSearchParams(location.search).get('project') || localStorage.getItem(PROJECT_STORAGE_KEY);
   if (!state.projects.some(p => p.project_id === state.activeProject)) {
     state.activeProject = state.projects.some(p => p.project_id === saved)
       ? saved : (state.projects[0]?.project_id || null);
@@ -1682,6 +1686,7 @@ async function selectProject(projectId) {
   state.activeProject = projectId;
   localStorage.setItem(PROJECT_STORAGE_KEY, projectId);
 
+  clearLinkFilter();
   // Projects are fully isolated: reset domain, chat and library view
   state.activeDomain = null;
   state.activeDomainInfo = null;
@@ -1716,7 +1721,8 @@ function loadDataProfile() {
   renderDataProfileBadge();
 
   // Arrived via "Send to SAP Rules" with a target domain
-  const domain = new URLSearchParams(location.search).get('domain');
+  const params = new URLSearchParams(location.search), domain = params.get('domain');
+  if (params.has('rule') || params.has('field')) { openLinkedRules(params); return; }
   if (domain && state.domains.some(d => d.id === domain)) {
     selectDomain(domain);
     history.replaceState(null, '', location.pathname);
@@ -1724,6 +1730,42 @@ function loadDataProfile() {
   if (state.dataProfile && domain) {
     showToast(`Data profile from "${state.dataProfile.filename}" attached to rule generation.`, 'success');
   }
+}
+
+// ── Links from pre-check results (?project=&domain=&rule= or &field=&check=&name=) ──
+async function openLinkedRules(params) {
+  if (params.get('project') && params.get('project') !== state.activeProject) {
+    clearLinkFilter();
+    showToast('The project in this link no longer exists.', 'error');
+    return;
+  }
+  state.linkFilter = Object.fromEntries(['rule', 'field', 'check', 'name', 'domain'].map(k => [k, params.get(k) || '']));
+  document.getElementById('filter-search').value = '';
+  await selectDomain(state.linkFilter.domain);
+  if (state.linkFilter?.rule && state.linkFilter.ids?.size) toggleRuleExpand(state.linkFilter.rule);
+}
+
+async function resolveLinkFilter() {
+  const f = state.linkFilter;
+  if (!f) return;
+  const ids = f.rule
+    ? state.libraryRules.filter(r => r.rule_id === f.rule).map(r => r.rule_id)
+    : (await api('GET', `/rules/?${pq()}&domain=${encodeURIComponent(f.domain)}&field=${encodeURIComponent(f.field)}`)).data.map(r => r.rule_id);
+  f.ids = new Set(ids);
+  const n = ids.length;
+  document.getElementById('link-filter-text').textContent = f.rule
+    ? (n ? 'Showing the rule from the check results.' : 'This rule is no longer in the library.')
+    : `Pre-check ${f.check}${f.name ? ` (${f.name})` : ''}: ` + (n
+      ? `${n} saved rule${n !== 1 ? 's' : ''} for ${f.field}.`
+      : `no saved rule for ${f.field} yet. Use Add Rule or the chat to create one.`);
+  document.getElementById('link-filter').style.display = 'flex';
+}
+
+function clearLinkFilter() {
+  if (location.search) history.replaceState(null, '', location.pathname);
+  state.linkFilter = null;
+  document.getElementById('link-filter').style.display = 'none';
+  filterRules();
 }
 
 function renderDataProfileBadge() {
@@ -1777,6 +1819,7 @@ async function init() {
 function selectDomain(domainId) {
   const info = state.domains.find(d => d.id === domainId);
   if (!info) return;
+  if (state.linkFilter && state.linkFilter.domain !== domainId) clearLinkFilter();
 
   state.activeDomain = domainId;
   state.activeDomainInfo = info;
@@ -1812,14 +1855,15 @@ function selectDomain(domainId) {
       `• "Generate rules for material number format validation"\n` +
       `• "Create rules for the ${escHtml((info.sub_topics || [])[0] || 'General Data')} sub-topic"\n` +
       `• "What are the mandatory fields I should validate?"\n\n` +
-      `You can also <strong>upload a sample data file</strong> using the toolbar above to generate rules based on your actual data structure.`,
+      `You can also <strong>upload your data file</strong> (any size; only the first 20 rows of each sheet are used) with the toolbar above to generate rules based on your actual data structure.`,
       []
     );
   }
 
   // Load library rules for this domain
-  loadLibraryRules();
+  const loaded = loadLibraryRules();
   document.getElementById('prompt-input').focus();
+  return loaded;
 }
 
 // ── Sidebar & welcome grid rendering ──────────────────────────────────────
@@ -1927,7 +1971,9 @@ function buildInlineRuleTableRow(rule, idx, showSheet = false) {
     <tr class="chat-rule-row" id="${uid}" title="${tip}">
       <td class="crt-num">${idx + 1}</td>
       ${showSheet ? `<td class="crt-sheet">${escHtml(rule.sheet_name || '—')}</td>` : ''}
-      <td class="crt-name">${escHtml(rule.rule_name || rule.name || 'Unnamed')}</td>
+      <td class="crt-name">${escHtml(rule.rule_name || rule.name || 'Unnamed')}
+        ${rule.condition ? `<div style="font-family:monospace;font-size:.68rem;font-weight:400;color:var(--text-muted);white-space:normal;overflow-wrap:anywhere">${escHtml(rule.condition)}</div>` : ''}
+        ${rule.check_note ? `<div style="font-size:.68rem;font-weight:400;color:var(--danger);white-space:normal">Needs editing: ${escHtml(rule.check_note)}</div>` : ''}</td>
       <td class="crt-field">${escHtml(rule.field_name || '-')}</td>
       <td class="crt-tbl">${escHtml(rule.table_name || '-')}</td>
       <td><span class="badge badge-type" style="font-size:.6rem;padding:.1rem .35rem">${escHtml(rule.rule_type || 'custom')}</span></td>
@@ -2015,13 +2061,14 @@ async function generateWithClarifications(text, subTopic, clarifications) {
 
   try {
     const countMatch = text.match(/(?:top|generate|give\s+me|create|list|show)\s+(\d+)/i) || text.match(/(\d+)\s*(?:rules|validations)/i);
-    const requestedCount = countMatch ? Math.min(parseInt(countMatch[1], 10), 200) : 6;
+    const requestedCount = countMatch ? Math.min(parseInt(countMatch[1], 10), 300) : 0;   // 0 = as many as the data supports
 
     const res = await api('POST', '/rules/generate', {
       domain: state.activeDomain,
       sub_topic: subTopic,
       prompt: text,
       count: requestedCount,
+      project_id: state.activeProject || '',
       clarifications: clarifications,
       data_profile: state.dataProfile?.text || '',
     });
@@ -2030,13 +2077,17 @@ async function generateWithClarifications(text, subTopic, clarifications) {
     const rules = res.data || [];
     const sheetNames = res.sheets || [];
     const failed = res.failed_sheets || [];
-    if (rules.length === 0) {
+    if (rules.length === 0 && res.already_saved) {
+      addAIMessage(`Nothing new: the ${res.already_saved} rules I came up with are already in your library.`, []);
+    } else if (rules.length === 0) {
       addAIMessage("I couldn't generate rules for that request. Please try a more specific question about " + escHtml(state.activeDomainInfo.label) + ".", []);
     } else {
       const sheetNote = sheetNames.length > 1
         ? ` across <strong>${sheetNames.length - failed.length} of ${sheetNames.length} sheets</strong> (generated sheet by sheet)`
         : '';
-      const failNote = failed.length ? `\n⚠️ No rules for: ${failed.map(escHtml).join(', ')} (LLM call failed — try again).` : '';
+      const failNote = (failed.length ? `\n⚠️ No answer for: ${failed.map(escHtml).join(', ')}. Try again for these.` : '')
+        + (res.already_saved ? `\nLeft out ${res.already_saved} rule${res.already_saved !== 1 ? 's' : ''} already in your library.` : '')
+        + (res.not_runnable ? `\n⚠️ ${res.not_runnable} rule${res.not_runnable !== 1 ? 's' : ''} marked “needs editing” cannot run as written.` : '');
       addAIMessage(
         `Here are <strong>${rules.length} validation rules</strong> I've generated for <strong>${escHtml(state.activeDomainInfo.label)}</strong>${subTopic ? ' — ' + escHtml(subTopic) : ''}${sheetNote}.${failNote}\nReview them below and click <em>Add to Library</em> to save individual rules, or <em>Save All</em> to save them all at once.`,
         rules
@@ -2246,7 +2297,7 @@ function stageFile(file) {
   state.pendingFile = file;
   // Show file attachment indicator
   addAIMessageRaw(
-    `📎 File <strong>${escHtml(file.name)}</strong> is ready for analysis.\n` +
+    `📎 File <strong>${escHtml(file.name)}</strong> is ready. Only the first 20 rows of each sheet are read, so a large file is fine.\n` +
     `<p style="margin-top:.4rem;font-size:.82rem;color:var(--text-muted)">Type your instructions, dos/don'ts, or any specific requirements in the input below, then press <strong>Send</strong> to start generating rules.</p>` +
     `<p style="margin-top:.25rem;font-size:.78rem;color:var(--text-muted);font-style:italic">Or just press Send with an empty prompt to analyze with defaults.</p>`
   );
@@ -2287,6 +2338,7 @@ async function runFileAnalysis(file, userPrompt) {
     fd.append('domain', state.activeDomain);
     fd.append('file', file);
     if (userPrompt) fd.append('prompt', userPrompt);
+    fd.append('project_id', state.activeProject || '');
 
     const res = await api('POST', '/rules/analyze-file', fd);
     hideTyping();
@@ -2341,6 +2393,7 @@ async function loadLibraryRules() {
     const res = await api('GET', `/rules/?${pq()}&domain=${encodeURIComponent(state.activeDomain)}`);
     state.libraryRules = res.data || [];
     populateSheetFilter();
+    await resolveLinkFilter();
     filterRules();
     document.getElementById('chat-rules-count').textContent =
       `${state.libraryRules.length} rule${state.libraryRules.length !== 1 ? 's' : ''} in library`;
@@ -2385,7 +2438,7 @@ function groupBySheet(rules) {
 
 function populateSheetFilter() {
   const sel = document.getElementById('filter-sheet');
-  const current = sel.value;
+  const current = sel.options.length ? sel.value : '__all__';   // '' means "(No sheet)"
   const sheets = groupBySheet(state.libraryRules).map(([s]) => s);
   const named = sheets.filter(Boolean);
   sel.style.display = named.length ? '' : 'none';
@@ -2474,7 +2527,9 @@ function filterRules() {
   const q = document.getElementById('filter-search').value.toLowerCase();
   const sheetSel = document.getElementById('filter-sheet');
   const sheet = sheetSel.style.display === 'none' ? '__all__' : sheetSel.value;
+  const linked = state.linkFilter?.ids;
   const filtered = state.libraryRules.filter(r =>
+    (!linked || linked.has(r.rule_id)) &&
     (sheet === '__all__' || (r.sheet_name || '') === sheet) && (
     !q
     || r.rule_name?.toLowerCase().includes(q)

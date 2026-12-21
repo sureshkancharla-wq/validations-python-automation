@@ -34,6 +34,8 @@ DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 
+# Claude on Amazon Bedrock uses the AWS keys below; app/services/ai.py sets the model and provider order
+
 # Threshold for switching from pandas to pyspark (total rows across all sheets)
 PYSPARK_ROW_THRESHOLD = 500_000
 

@@ -7,35 +7,78 @@ import re
 from datetime import datetime
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
 from app.config import MAX_UPLOAD_BYTES
 from app.routers.rules import _extract_excel_metadata, _resolve_project
-from app.services import eda_store
+from app.services import eda_store, frame_cache, precheck_service, precheck_store, progress
 from app.services.eda_service import (
     PROMPT_CHAR_LIMIT,
+    READ_SECONDS_PER_MB,
     duplicate_combinations,
+    load_frames,
     profile_file,
     prompt_header,
     sheet_prompt_block,
 )
 from app.utils.eda_report_excel import build_quality_workbook
+from app.utils.precheck_report_excel import MAX_ROWS_PER_CHECK, build_records_workbook
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/eda", tags=["EDA"])
 
+_REPORT_VERSION = "2"  # raise when the report layout changes, so saved reports are rebuilt
+
+
+def _excel_response(content: bytes, filename: str) -> Response:
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+def _prompt(profile: dict) -> dict:
+    """Text for rule generation; built on request, so older profiles get the current wording too."""
+    return {
+        "header": prompt_header(profile),
+        "sheets": {s["name"]: sheet_prompt_block(s) for s in profile["sheets"]},
+        "char_limit": PROMPT_CHAR_LIMIT,
+    }
+
+
+_SAVE_FROM = 0.97            # share of the progress bar before the file is saved
+_SAVE_SECONDS_PER_MB = 0.07
+
 
 def _run_profile(content: bytes, filename: str) -> dict:
     meta = _extract_excel_metadata(content) if filename.lower().endswith(".xlsx") else {}
-    return profile_file(content, filename, meta)
+    with progress.part(0, _SAVE_FROM):
+        return profile_file(content, filename, meta)
 
 
 @router.post("/profile")
-async def profile_upload(file: UploadFile = File(...), project_id: str = Form("")) -> JSONResponse:
-    """Profile every sheet/column of an uploaded Excel or CSV file and save it to the project's history."""
+async def profile_upload(
+    file: UploadFile = File(...), project_id: str = Form(""), job: str = Form("", max_length=64),
+) -> JSONResponse:
+    """Profile every sheet/column of an uploaded Excel or CSV file and save it to the project's history.
+
+    `job` is an id chosen by the page, which can then follow the work at /eda/progress/{job}.
+    """
+    with progress.track(job):
+        return await _profile_upload(file, project_id)
+
+
+@router.get("/progress/{job}")
+async def get_progress(job: str) -> JSONResponse:
+    """How far a running profile is; null before it starts and after it ends."""
+    return JSONResponse({"status": "success", "data": progress.get(job)})
+
+
+async def _profile_upload(file: UploadFile, project_id: str) -> JSONResponse:
     project = _resolve_project(project_id)
     filename = file.filename or ""
     if not filename.lower().endswith((".xlsx", ".xls", ".csv")):
@@ -52,38 +95,57 @@ async def profile_upload(file: UploadFile = File(...), project_id: str = Form(""
         logger.exception("Profiling failed for %s", filename)
         raise HTTPException(400, f"Could not read file: {exc}") from exc
 
-    prompt = {
-        "header": prompt_header(profile),
-        "sheets": {s["name"]: sheet_prompt_block(s) for s in profile["sheets"]},
-        "char_limit": PROMPT_CHAR_LIMIT,
-    }
-    saved = eda_store.save_profile(project["project_id"], len(content), profile, prompt)
+    prompt = _prompt(profile)
+    progress.report(_SAVE_FROM, "Saving the file and results", 1, len(content) / 2**20 * _SAVE_SECONDS_PER_MB)
+    saved = await run_in_threadpool(eda_store.save_profile, project["project_id"], content, profile, prompt)
     return JSONResponse({"status": "success", "data": profile, "prompt": prompt, "history": saved})
 
 
-@router.post("/duplicate-check")
-async def check_duplicate_combinations(
-    file: UploadFile = File(...),
-    sheet: str = Form(...),
-    fields: list[str] = Form(...),
-) -> JSONResponse:
-    """Check duplicates using a user-selected composite key."""
-    filename = file.filename or ""
-    if not filename.lower().endswith((".xlsx", ".xls", ".csv")):
-        raise HTTPException(400, "Unsupported file format. Upload CSV or Excel (.xlsx/.xls).")
+async def _profile_and_upload(profile_id: str, project_id: str, file: UploadFile | None) -> tuple[dict, bytes]:
+    """The profile and, for profiles made before files were kept, the re-uploaded file."""
+    project = _resolve_project(project_id)
+    item = eda_store.get_profile(profile_id, project["project_id"])
+    if not item:
+        raise HTTPException(404, "Profile not found in this project.")
+    if file is None:
+        if not item["file_hash"]:
+            raise HTTPException(409, f"Select '{item['filename']}' once more: this profile was made before files were saved.")
+        return item, b""
     content = await file.read()
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
+    # Results are stored with the profile, so they must come from the same file
+    if (file.filename or "")[:300] != item["filename"] or len(content) != item["file_size"]:
+        raise HTTPException(409, f"This is not the profiled file. Select '{item['filename']}' or profile the new file first.")
+    return item, content
+
+
+def _source_frames(item: dict, content: bytes) -> dict:
+    if content:
+        if not item["file_hash"]:
+            eda_store.attach_file(item["profile_id"], content)
+        return load_frames(content, item["filename"])[0]
+    return eda_store.stored_frames(item["file_hash"], item["filename"])
+
+
+@router.post("/history/{profile_id}/duplicate-check")
+async def check_duplicate_combinations(
+    profile_id: str,
+    sheet: str = Form(...),
+    fields: list[str] = Form(...),
+    project_id: str = Form(""),
+    file: UploadFile | None = File(None),
+) -> JSONResponse:
+    """Check duplicates using a user-selected composite key on the profile's saved file."""
+    item, content = await _profile_and_upload(profile_id, project_id, file)
+
+    def check() -> dict:
+        return duplicate_combinations(_source_frames(item, content), item["filename"], sheet, fields)
 
     try:
-        result = await run_in_threadpool(
-            duplicate_combinations, content, filename, sheet, fields,
-        )
+        result = await run_in_threadpool(check)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        logger.exception("Duplicate check failed for %s, sheet %s", filename, sheet)
-        raise HTTPException(400, f"Could not check duplicates: {exc}") from exc
     return JSONResponse({"status": "success", "data": result})
 
 
@@ -99,12 +161,27 @@ async def get_history_item(profile_id: str, project_id: str = "") -> JSONRespons
     item = eda_store.get_profile(profile_id, project["project_id"])
     if not item:
         raise HTTPException(404, "Profile not found in this project.")
-    profile, prompt = item.pop("profile"), item.pop("prompt")
-    return JSONResponse({"status": "success", "data": profile, "prompt": prompt, "history": item})
+    profile = item.pop("profile")
+    item.pop("prompt")
+    return JSONResponse({"status": "success", "data": profile, "prompt": _prompt(profile), "history": item})
+
+
+def _report(profile_id: str, project_id: str, profile: dict, site: str) -> bytes:
+    """Generated once, then served from the database until the checks run again."""
+    run = precheck_store.get_run(profile_id, project_id, with_groups=True)
+    version = f"{_REPORT_VERSION}:{run['run_id'] if run else ''}:{site}"
+    content = eda_store.get_report(profile_id, version)
+    if content is None:
+        for result in run["results"] if run else []:
+            result["rule_ref"] = site + result["rule_ref"]   # a workbook needs the full address
+        failing = precheck_store.failing_records(run, MAX_ROWS_PER_CHECK) if run else []
+        content = build_quality_workbook(profile, run, failing)
+        eda_store.save_report(profile_id, version, content)
+    return content
 
 
 @router.get("/history/{profile_id}/report")
-async def download_quality_report(profile_id: str, project_id: str = "") -> Response:
+async def download_quality_report(request: Request, profile_id: str, project_id: str = "") -> Response:
     """Excel normalization & anomaly report for a saved profile."""
     project = _resolve_project(project_id)
     item = eda_store.get_profile(profile_id, project["project_id"])
@@ -113,14 +190,86 @@ async def download_quality_report(profile_id: str, project_id: str = "") -> Resp
     profile = item["profile"]
     if "quality" not in profile:
         raise HTTPException(409, "This profile was created before the normalization report existed — re-run profiling.")
-    content = await run_in_threadpool(build_quality_workbook, profile)
+    content = await run_in_threadpool(_report, profile_id, project["project_id"], profile,
+                                      str(request.base_url).rstrip("/"))
     stem = re.sub(r"[^A-Za-z0-9_-]+", "_", profile["filename"].rsplit(".", 1)[0]).strip("_") or "data"
-    filename = f"Normalization_Report_{stem}_{datetime.now():%Y%m%d}.xlsx"
-    return Response(
-        content=content,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quote(filename)}"},
-    )
+    return _excel_response(content, f"Profiling_Report_{stem}_{datetime.now():%Y%m%d}.xlsx")
+
+
+@router.post("/history/{profile_id}/prechecks")
+async def run_prechecks(
+    profile_id: str,
+    project_id: str = Form(""),
+    material: bool = Form(True),
+    sap_rules: bool = Form(True),
+    domain: str = Form(""),
+    job: str = Form("", max_length=64),
+    file: UploadFile | None = File(None),
+) -> JSONResponse:
+    """Run material pre-checks and the project's active SAP rules on the profile's saved file.
+
+    The page can follow the work at /eda/progress/{job}.
+    """
+    if not material and not sap_rules:
+        raise HTTPException(400, "Select material pre-checks, SAP rules or both.")
+    item, content = await _profile_and_upload(profile_id, project_id, file)
+
+    def check() -> dict:
+        suffix = "." + item["filename"].lower().rpartition(".")[2]
+        parsed = bool(item["file_hash"]) and frame_cache.has(item["file_hash"], suffix)
+        share, seconds_per_mb = (0.05, 0.06) if parsed else (0.4, READ_SECONDS_PER_MB)
+        progress.report(0, "Loading the saved file" if parsed else "Reading the file", share,
+                        item["file_size"] / 2**20 * seconds_per_mb)
+        frames = _source_frames(item, content)
+        with progress.part(share, 1):
+            return precheck_service.run(item["project_id"], profile_id, frames, material, sap_rules, domain)
+
+    try:
+        with progress.track(job):
+            run = await run_in_threadpool(check)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return JSONResponse({"status": "success", "data": run})
+
+
+@router.get("/history/{profile_id}/prechecks")
+async def get_prechecks(profile_id: str, project_id: str = "") -> JSONResponse:
+    """Latest pre-check run of a profile, or null when none was made."""
+    project = _resolve_project(project_id)
+    return JSONResponse({"status": "success", "data": precheck_store.get_run(profile_id, project["project_id"])})
+
+
+def _run_or_404(profile_id: str, project_id: str) -> dict:
+    run = precheck_store.get_run(profile_id, _resolve_project(project_id)["project_id"])
+    if not run:
+        raise HTTPException(404, "No pre-check run found for this profile.")
+    return run
+
+
+@router.get("/history/{profile_id}/prechecks/records")
+async def get_precheck_records(
+    profile_id: str, check: str, bucket: str = "", project_id: str = "",
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500),
+) -> JSONResponse:
+    """Source rows behind one check (or one count bucket of a check)."""
+    run = _run_or_404(profile_id, project_id)
+    rows, total = precheck_store.records(run, check, bucket, page_size, (page - 1) * page_size)
+    return JSONResponse({"status": "success", "data": rows, "total": total, "page": page, "page_size": page_size})
+
+
+@router.get("/history/{profile_id}/prechecks/records/export")
+async def export_precheck_records(
+    profile_id: str, check: str, bucket: str = "", project_id: str = "",
+) -> Response:
+    """All source rows behind one check as Excel."""
+    run = _run_or_404(profile_id, project_id)
+    result = next((r for r in run["results"] if r["key"] == check), None)
+    if not result:
+        raise HTTPException(404, "Check not found in this run.")
+    rows, _ = precheck_store.records(run, check, bucket)
+    content = await run_in_threadpool(build_records_workbook, result, bucket, rows)
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"{result['id']}_{bucket}").strip("_")
+    return _excel_response(content, f"Records_{name}_{datetime.now():%Y%m%d}.xlsx")
 
 
 @router.delete("/history/{profile_id}")

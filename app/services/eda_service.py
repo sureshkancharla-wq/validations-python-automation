@@ -7,17 +7,19 @@ import io
 import re
 import zipfile
 from datetime import date, datetime
+from itertools import groupby
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from app.services import eda_quality
+from app.services import eda_quality, eda_relations, frame_cache, progress, sap_fields
 from app.services.eda_quality import shape as _shape
+from app.services.parallel import parallel_map, worker_count
 
 _SAMPLE_SIZE = 5000          # values sampled per column for pattern / type inference
 _LOW_CARDINALITY = 20        # distinct values at or below this are listed as allowed values
-PROMPT_CHAR_LIMIT = 24000    # keeps the LLM prompt within a safe token budget
+PROMPT_CHAR_LIMIT = 100_000  # whole profile; rule generation sends it in parts, a few columns per AI call
 
 _BOOL_TOKENS = {"x", "y", "n", "yes", "no", "true", "false", "0", "1"}
 _DATE_HINT = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}")
@@ -107,7 +109,7 @@ def _profile_column(name: str, raw: pd.Series, total_rows: int) -> dict[str, Any
     if distinct <= _LOW_CARDINALITY:
         profile["allowed_values"] = list(vc.index)
 
-    shapes = text.head(_SAMPLE_SIZE).map(_shape).value_counts()
+    shapes = eda_quality.map_text(text.head(_SAMPLE_SIZE), _shape).value_counts()
     sampled = int(shapes.sum())
     profile["patterns"] = [{"pattern": p, "pct": _pct(int(c), sampled)} for p, c in shapes.head(5).items()]
 
@@ -128,29 +130,60 @@ def _profile_column(name: str, raw: pd.Series, total_rows: int) -> dict[str, Any
     return profile
 
 
+def _quote(value: Any) -> str:
+    return "'" + str(value).replace("'", "") + "'"
+
+
+def _shape_regex(shape: str) -> str:
+    """Regular expression for a shape such as AA99-999."""
+    parts = []
+    for ch, run in groupby(shape):
+        n = len(list(run))
+        token = {"9": "[0-9]", "A": "[A-Z]", "a": "[a-z]"}.get(ch, re.escape(ch))
+        parts.append(token + (f"{{{n}}}" if n > 1 else ""))
+    return "^" + "".join(parts) + "$"
+
+
 def _suggest_checks(p: dict[str, Any]) -> list[str]:
-    """Heuristic rule candidates derived from the observed data."""
+    """Rule candidates from the data and the SAP field, written as conditions the rule runner can execute."""
     checks: list[str] = []
-    if p["mandatory_marker"] or p["null_count"] == 0:
-        checks.append("NOT NULL" + (" (header marked *)" if p["mandatory_marker"] else " (0% nulls observed)"))
-    if p["is_unique"] and p["non_null"] > 1:
-        checks.append("UNIQUE (all values distinct)")
-    if p.get("min_len") == p.get("max_len") and p["type"] in ("code", "numeric code", "integer"):
-        checks.append(f"FIXED LENGTH = {p['min_len']}")
-    elif "max_len" in p and p["type"] in ("code", "text", "numeric code"):
-        checks.append(f"MAX LENGTH <= {p['max_len']}")
-    if "allowed_values" in p and not p["is_unique"]:
-        vals = p["allowed_values"][:15]
-        checks.append("VALUE IN (" + ", ".join(vals) + (", …" if len(p["allowed_values"]) > 15 else "") + ")")
-    if p.get("patterns") and p["patterns"][0]["pct"] >= 95 and p["type"] in ("code", "numeric code"):
-        checks.append(f"PATTERN {p['patterns'][0]['pattern']} (9=digit, A=upper, a=lower)")
-    if p["type"] in ("integer", "decimal") and "min" in p:
-        checks.append(f"RANGE {p['min']} .. {p['max']}" + (" (non-negative)" if not p.get("negatives") else ""))
-    if p["type"] == "date" and "min" in p:
-        checks.append(f"VALID DATE between {p['min']} and {p['max']}")
-    if p["type"] == "flag":
-        checks.append("FLAG VALUE IN (" + ", ".join(p.get("allowed_values", [])) + ")")
+    field = sap_fields.lookup(p["name"])
+    if p["mandatory_marker"] or p["null_pct"] <= 1:
+        checks.append("NOT NULL")
+    if p["is_unique"] and p["non_null"] > 1 and p["type"] not in ("date", "decimal"):
+        checks.append("UNIQUE")
+    if field and field.length:
+        if field.kind != "FLAG":
+            checks.append(f"LENGTH <= {field.length}")
+    elif p.get("min_len") == p.get("max_len") and p["type"] in ("code", "numeric code", "integer"):
+        checks.append(f"LENGTH = {p['min_len']}")
+    # Values the SAP field cannot hold are errors to report, not values to allow
+    values = [v for v in map(str, p.get("allowed_values", []))
+              if not field or ((not field.length or len(v) <= field.length) and (field.kind != "CODE" or v == v.upper()))]
+    if field and field.check_table:
+        checks.append(f"EXISTS IN {field.check_table}")
+    if field and field.kind == "FLAG" or p["type"] == "flag":
+        checks.append("IN (" + ", ".join(map(_quote, ["X"] if field and field.kind == "FLAG" else values)) + ")")
+    elif values and not p["is_unique"] and p["type"] in ("code", "numeric code", "integer", "text") and p["non_null"] >= 20:
+        checks.append("IN (" + ", ".join(map(_quote, values)) + ")")
+    pattern = (p.get("patterns") or [{}])[0]
+    if pattern.get("pct", 0) >= 95 and p["type"] in ("code", "numeric code") and "…" not in pattern["pattern"] and not values:
+        checks.append(f"REGEX MATCH {_shape_regex(pattern['pattern'])}")
+    if (field and field.kind == "QUAN") or p["type"] == "decimal":
+        if not p.get("negatives"):
+            checks.append(">= 0")
+    if (field and field.kind == "DATE") or p["type"] == "date":
+        checks.append("IS_VALID_DATE")
     return checks
+
+
+def _analyze_column(task: tuple[str, str, pd.Series, int]) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    """Profile and quality findings of one column; runs in a worker process for large sheets."""
+    sheet, name, values, rows = task
+    profile = _profile_column(name, values, rows)
+    findings, meta = eda_quality.column_findings(sheet, profile["name"], values)
+    profile["issues"] = [f"{f['issue']} ({f['count']:,}, e.g. {f['examples'][0]['value']})" for f in findings]
+    return profile, findings, meta
 
 
 def _profile_sheet(
@@ -158,19 +191,25 @@ def _profile_sheet(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     rows = len(df)
     kept = [c for c in df.columns if not str(c).startswith("Unnamed:") or df[c].notna().any()]
-    columns = [_profile_column(c, df[c], rows) for c in kept]
+    columns: list[dict[str, Any]] = []
+    progress.report(0, f'Sheet "{name}": checking {len(kept)} columns', _COLUMNS_FROM, df.size * _SECONDS_BEFORE)
     dup_rows = int(df.duplicated().sum()) if rows else 0
 
     findings: list[dict[str, Any]] = []
     code_like_fields: set[str] = set()
-    for c, prof in zip(kept, columns):
-        col_findings, col_meta = eda_quality.column_findings(name, prof["name"], df[c])
+    tasks = ((name, c, df[c], rows) for c in kept)
+    for prof, col_findings, col_meta in parallel_map(_analyze_column, tasks, worker_count(df.size)):
+        columns.append(prof)
         column_meta[(name, prof["name"])] = col_meta
-        prof["issues"] = [f"{f['issue']} ({f['count']})" for f in col_findings]
         if col_meta["code_like"]:
             code_like_fields.add(prof["name"])
         findings.extend(col_findings)
+        checked, step = len(columns), (_COLUMNS_TO - _COLUMNS_FROM) / len(kept)
+        progress.report(_COLUMNS_FROM + step * checked, f'Sheet "{name}": checked column {checked} of {len(kept)}',
+                        _COLUMNS_FROM + step * min(len(kept), checked + _AHEAD),
+                        df.size * _SECONDS_COLUMNS * _AHEAD / len(kept))
 
+    progress.report(_COLUMNS_TO, f'Sheet "{name}": looking for duplicates', _RELATIONS_FROM, df.size * _SECONDS_AFTER)
     key_columns, key_source, missing_key_fields = eda_quality.primary_key_columns(
         name, df, code_like_fields,
     )
@@ -190,6 +229,9 @@ def _profile_sheet(
     findings.extend(business_findings)
 
     findings.extend(eda_quality.row_findings(name, df))
+    progress.report(_RELATIONS_FROM, f'Sheet "{name}": comparing columns', 1, df.size * _SECONDS_RELATIONS)
+    relation_findings, relations = eda_relations.analyze(name, df, key_columns)
+    findings.extend(relation_findings)
 
     scope_note = ""
     for v in df.head(10).values.ravel():
@@ -212,6 +254,7 @@ def _profile_sheet(
         "empty_columns": [c["name"] for c in columns if c["type"] == "empty"],
         "mandatory_columns": [c["name"] for c in columns if c["mandatory_marker"]],
         "primary_key_columns": key_columns,
+        "relations": relations,
         "primary_key_source": key_source,
         "primary_key_missing_fields": missing_key_fields,
         "unique_key_candidates": [c["name"] for c in columns
@@ -224,34 +267,92 @@ def _profile_sheet(
     }, findings
 
 
-def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] | None = None) -> dict[str, Any]:
-    sheet_metadata = sheet_metadata or {}
+_TECH_HEADER = re.compile(r"^[A-Z][A-Z0-9_/]*\*?$")
+# keep_default_na=False so texts like "NULL", "N/A" and "NA" stay visible instead of being read as blanks
+_READ_OPTS: dict[str, Any] = {"dtype": object, "keep_default_na": False, "na_values": [""]}
+
+
+def _looks_like_label(value: Any) -> bool:
+    return isinstance(value, str) and bool(re.search(r"[a-z]", value)) and len(value.strip()) > 2
+
+
+def has_label_row(df: pd.DataFrame) -> bool:
+    """True when the row right under technical SAP headers holds field descriptions, not data.
+
+    SAP extracts often carry MATNR | MTART in row 1 and "Material Number | Material Type" in row 2.
+    """
+    if len(df) < 2 or df.shape[1] < 2 or df.index[0] != 0:
+        return False
+    headers = [str(c).strip() for c in df.columns]
+    if sum(bool(_TECH_HEADER.match(h)) for h in headers) < 0.8 * len(headers):
+        return False
+    first = [v for v in df.iloc[0] if pd.notna(v) and str(v).strip()]
+    if len(first) < 2 or sum(map(_looks_like_label, first)) < 0.8 * len(first):
+        return False
+    following = [v for v in df.iloc[1:21].to_numpy().ravel() if pd.notna(v) and str(v).strip()]
+    return bool(following) and sum(map(_looks_like_label, following)) < 0.4 * len(following)
+
+
+def load_frames(content: bytes, filename: str) -> tuple[dict[str, pd.DataFrame], set[str]]:
+    """Read every sheet; return (frames, names of sheets whose description row was removed).
+
+    The index is preserved, so Excel row == index + 2 for every remaining row.
+    """
+    suffix = "." + filename.lower().rpartition(".")[2]
+    return frame_cache.cached(content, suffix, lambda: _read_frames(content, filename))
+
+
+def _read_frames(content: bytes, filename: str) -> tuple[dict[str, pd.DataFrame], set[str]]:
     lower = filename.lower()
     if lower.endswith((".xlsx", ".xls")):
         # dtype=object keeps raw cell values, so text codes like "0000100001" keep leading zeros
         try:
-            frames = pd.read_excel(io.BytesIO(content), sheet_name=None, engine="calamine", dtype=object)
+            frames = pd.read_excel(io.BytesIO(content), sheet_name=None, engine="calamine", **_READ_OPTS)
         except Exception:
-            frames = pd.read_excel(io.BytesIO(content), sheet_name=None, dtype=object)
+            frames = pd.read_excel(io.BytesIO(content), sheet_name=None, **_READ_OPTS)
         if lower.endswith(".xlsx"):
             _restore_excel_errors(content, frames)
     elif lower.endswith(".csv"):
-        # keep_default_na=False so placeholders like "N/A"/"NULL" stay visible to the quality checks
         frames = {"Sheet1": pd.read_csv(io.BytesIO(content), dtype=str, keep_default_na=False, na_values=[""])}
     else:
         raise ValueError("Unsupported file format. Upload CSV or Excel (.xlsx/.xls).")
 
     cleaned: dict[str, pd.DataFrame] = {}
+    label_rows: set[str] = set()
     for n, df in frames.items():
         df = df.dropna(how="all")
         df.columns = [str(c) for c in df.columns]
+        if has_label_row(df):
+            df = df.iloc[1:]
+            label_rows.add(str(n))
         cleaned[str(n)] = df
+    return cleaned, label_rows
+
+
+# Progress bar: share and speed of the steps that cannot report from inside, measured on a 98 MB workbook
+_READ_SHARE = 0.48
+READ_SECONDS_PER_MB = 1.2
+_COLUMNS_FROM, _COLUMNS_TO, _RELATIONS_FROM = 0.08, 0.85, 0.88    # of one sheet: duplicate rows, columns, keys, relations
+_SECONDS_BEFORE, _SECONDS_COLUMNS, _SECONDS_AFTER, _SECONDS_RELATIONS = 4e-7, 3.2e-6, 1.5e-7, 5e-7    # per cell
+_AHEAD = 6                     # columns finish in groups, so the bar moves on towards the next few
+
+
+def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+    sheet_metadata = sheet_metadata or {}
+    progress.report(0, "Reading the file", _READ_SHARE, len(content) / 2**20 * READ_SECONDS_PER_MB)
+    cleaned, label_rows = load_frames(content, filename)
+    cells = sum(df.size for df in cleaned.values()) or 1
 
     column_meta: dict[tuple[str, str], dict[str, Any]] = {}
     sheets: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
+    start = _READ_SHARE
     for n, df in cleaned.items():
-        sheet, sheet_findings = _profile_sheet(n, df, sheet_metadata.get(n, {}), column_meta)
+        end = start + (1 - _READ_SHARE) * df.size / cells
+        with progress.part(start, end):
+            sheet, sheet_findings = _profile_sheet(n, df, sheet_metadata.get(n, {}), column_meta)
+        start = end
+        sheet["label_row_skipped"] = n in label_rows
         sheets.append(sheet)
         findings.extend(sheet_findings)
     findings.extend(eda_quality.cross_sheet_findings(cleaned, sheets, column_meta))
@@ -270,42 +371,23 @@ def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] |
 
 
 def duplicate_combinations(
-    content: bytes, filename: str, sheet_name: str, fields: list[str],
+    source: bytes | dict[str, pd.DataFrame], filename: str, sheet_name: str, fields: list[str],
 ) -> dict[str, Any]:
-    """Find exact duplicate combinations for user-selected key fields."""
+    """Find exact duplicate combinations for user-selected key fields in a file or its loaded sheets."""
     if not fields or any(not field.strip() for field in fields):
         raise ValueError("Select at least one key field.")
     if len(set(fields)) != len(fields):
         raise ValueError("A key field can only be selected once.")
 
-    lower = filename.lower()
-    if lower.endswith((".xlsx", ".xls")):
-        try:
-            df = pd.read_excel(
-                io.BytesIO(content), sheet_name=sheet_name, engine="calamine", dtype=object,
-            )
-        except Exception as calamine_error:
-            try:
-                df = pd.read_excel(io.BytesIO(content), sheet_name=sheet_name, dtype=object)
-            except Exception as exc:
-                raise ValueError(f"Could not read sheet '{sheet_name}': {exc}") from calamine_error
-        if lower.endswith(".xlsx"):
-            _restore_excel_errors(content, {sheet_name: df})
-    elif lower.endswith(".csv"):
-        if sheet_name != "Sheet1":
-            raise ValueError("CSV files only contain the 'Sheet1' sheet.")
-        df = pd.read_csv(
-            io.BytesIO(content), dtype=str, keep_default_na=False, na_values=[""],
-        )
-    else:
-        raise ValueError("Unsupported file format. Upload CSV or Excel (.xlsx/.xls).")
-
-    df.columns = [str(column) for column in df.columns]
+    frames = source if isinstance(source, dict) else load_frames(source, filename)[0]
+    if sheet_name not in frames:
+        raise ValueError(f"Could not read sheet '{sheet_name}': it is not in this file.")
+    df = frames[sheet_name]
     missing = [field for field in fields if field not in df.columns]
     if missing:
         raise ValueError(f"Selected key field(s) not found in sheet '{sheet_name}': {', '.join(missing)}")
 
-    key_data = df[fields]
+    key_data = eda_quality.trimmed(df[fields])
     complete = key_data.notna().all(axis=1)
     for field in fields:
         complete &= ~key_data[field].map(
@@ -387,54 +469,81 @@ def _restore_excel_errors(content: bytes, frames: dict[str, pd.DataFrame]) -> No
 
 def prompt_header(profile: dict[str, Any]) -> str:
     text = (
-        f"DATA PROFILE (computed locally from the actual file, no AI) — file: {profile['filename']}\n"
-        "Legend: type | null % | distinct count | length | dominant pattern "
-        "(9=digit, A=upper, a=lower) | observed values | data issues."
+        f"DATA PROFILE computed from every row of the actual file: {profile['filename']}\n"
+        "One line per column: name | SAP meaning [table, type and length, check table] | observed type | filled % | "
+        "distinct values | text length | patterns (9=digit, A=upper case, a=lower case) | range | values with their share "
+        "of filled rows | ISSUES found | CHECKS = candidate conditions."
     )
     cross = [f for f in profile.get("quality", {}).get("findings", [])
              if f["category"] in ("Cross-sheet mismatch", "Referential mismatch")]
     if cross:
         text += "\nCROSS-SHEET FINDINGS (add referential/consistency rules for these):\n" + "\n".join(
-            f"- [{f['severity'].upper()}] {f['sheet']}.{f['column']}: {f['issue']} ({f['count']})" for f in cross[:15]
+            f"* [{f['severity'].upper()}] {f['sheet']}.{f['column']}: {f['issue']} ({f['count']:,})" for f in cross[:15]
         )
     return text
 
 
+def _sap_meaning(name: str) -> str:
+    field = sap_fields.lookup(name)
+    if not field:
+        return ""
+    kind = {"CODE": "code", "FLAG": "flag X/blank", "QUAN": "quantity", "DATE": "date"}.get(field.kind, "text")
+    facts = [field.table, f"{kind} {field.length}" if field.length > 1 else kind]
+    if field.check_table:
+        facts.append(f"check table {field.check_table}")
+    return f"{field.label} [{', '.join(facts)}]"
+
+
+def _share(count: int, whole: int) -> str:
+    pct = 100.0 * count / whole if whole else 0
+    return f"{pct:.0f}%" if pct >= 1 else f"{count}x"
+
+
+def _column_line(c: dict[str, Any]) -> str:
+    parts = [f"- {c['name']}", _sap_meaning(c["name"]), c["type"], f"filled {100 - c['null_pct']:.4g}%",
+             f"{c['distinct']:,} distinct" + (" (unique)" if c["is_unique"] else "")]
+    if "min_len" in c:
+        parts.append(f"length {c['min_len']}" if c["min_len"] == c["max_len"] else f"length {c['min_len']}-{c['max_len']}")
+    if c.get("patterns") and c["type"] not in ("decimal", "date", "flag"):
+        parts.append("patterns " + ", ".join(f"{p['pattern']} {p['pct']:.0f}%" for p in c["patterns"][:3] if p["pct"] >= 1))
+    if "min" in c:
+        parts.append(f"range {c['min']}..{c['max']}")
+    top = c.get("top_values") or []
+    if "allowed_values" in c and not c["is_unique"]:
+        shown = [f"{str(t['value'])[:30]} {_share(t['count'], c['non_null'])}" for t in top]
+        rest = [str(v) for v in c["allowed_values"][len(shown):]]
+        parts.append("values: " + ", ".join(shown + rest))
+    elif top:
+        parts.append("e.g. " + ", ".join(str(t["value"])[:30] for t in top[:4]))
+    if c.get("issues"):
+        parts.append("ISSUES: " + "; ".join(c["issues"]))
+    if checks := _suggest_checks(c):
+        parts.append("CHECKS: " + "; ".join(checks))
+    return " | ".join(p for p in parts if p).replace("\n", " ")
+
+
 def sheet_prompt_block(s: dict[str, Any]) -> str:
-    lines = []
+    """Text of one sheet. Lines starting with "- " are columns; rule generation splits the block at them."""
     head = f'### Sheet "{s["name"]}" — {s["rows"]:,} rows × {s["column_count"]} columns'
     if s["tab_color"]:
         head += f" [TAB COLOR: {s['tab_color']}]"
-    lines.append(head)
+    lines = [head]
     if s["scope_note"]:
         lines.append(f"Scope note in data: \"{s['scope_note']}\"")
     if s["mandatory_columns"]:
         lines.append("Mandatory (*) columns: " + ", ".join(s["mandatory_columns"]))
-    if s["unique_key_candidates"]:
+    if s.get("primary_key_columns"):
+        lines.append(f"Key: {' + '.join(s['primary_key_columns'])} ({s.get('duplicate_key_rows', 0):,} rows with a duplicate key)")
+    elif s["unique_key_candidates"]:
         lines.append("Unique key candidates: " + ", ".join(s["unique_key_candidates"]))
     if s["duplicate_rows"]:
-        lines.append(f"Duplicate rows: {s['duplicate_rows']}")
+        lines.append(f"Duplicate rows: {s['duplicate_rows']:,}")
     if s["empty_columns"]:
-        lines.append("Completely empty columns: " + ", ".join(s["empty_columns"]))
-    for c in s["columns"]:
-        if c["type"] == "empty":
-            continue
-        parts = [f"- {c['name']}", c["type"], f"nulls {c['null_pct']}%",
-                 f"distinct {c['distinct']}" + (" (unique)" if c["is_unique"] else "")]
-        if "min_len" in c:
-            parts.append(f"len {c['min_len']}" if c["min_len"] == c["max_len"] else f"len {c['min_len']}-{c['max_len']}")
-        if c.get("patterns"):
-            parts.append(f"pattern {c['patterns'][0]['pattern']} ({c['patterns'][0]['pct']}%)")
-        if "min" in c:
-            parts.append(f"range {c['min']}..{c['max']}")
-        if "allowed_values" in c and not c["is_unique"]:
-            vals = c["allowed_values"][:10]
-            parts.append("values: " + ", ".join(vals) + (" …" if len(c["allowed_values"]) > 10 else ""))
-        elif c.get("top_values"):
-            parts.append("e.g. " + ", ".join(str(t["value"])[:25] for t in c["top_values"][:3]))
-        if c.get("issues"):
-            parts.append("ISSUES: " + "; ".join(c["issues"]))
-        lines.append(" | ".join(parts))
+        lines.append("Completely empty columns (no rules needed): " + ", ".join(s["empty_columns"]))
+    if s.get("relations"):
+        lines.append("RELATIONSHIPS found between columns (with a condition where one applies):")
+        lines += [f"* {r['text']}" + (f" → {r['condition']}" if r["condition"] else "") for r in s["relations"]]
+    lines += [_column_line(c) for c in s["columns"] if c["type"] != "empty"]
     return "\n".join(lines)
 
 

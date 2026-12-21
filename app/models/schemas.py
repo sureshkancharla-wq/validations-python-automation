@@ -168,16 +168,17 @@ class GenerateRulesRequest(BaseModel):
     domain: str
     sub_topic: str = ""
     prompt: str
-    count: int = 10
+    count: int = Field(0, ge=0, le=300)  # 0 = as many as the data supports
+    project_id: str = ""                 # rules already saved in this project are not generated again
     clarifications: list[dict[str, str]] = []  # [{question: ..., answer: ...}]
-    data_profile: str = Field("", max_length=30000)  # EDA summary from the Data Profiling tab
+    data_profile: str = Field("", max_length=150_000)  # EDA summary from the Data Profiling tab
 
 
 class ClarifyRequest(BaseModel):
     domain: str
     sub_topic: str = ""
     prompt: str
-    data_profile: str = Field("", max_length=30000)
+    data_profile: str = Field("", max_length=150_000)
 
 
 class GenerateSingleRuleRequest(BaseModel):

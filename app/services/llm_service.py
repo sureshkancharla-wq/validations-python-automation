@@ -8,22 +8,9 @@ import logging
 import re
 from typing import Any
 
-from google import genai
-from openai import OpenAI
-
-from app.config import (
-    DEEPSEEK_API_KEY,
-    DEEPSEEK_BASE_URL,
-    DEEPSEEK_MODEL,
-    LLM_API_KEY,
-    LLM_MODEL,
-)
+from app.services import ai
 
 logger = logging.getLogger(__name__)
-
-# Initialise clients once at import time
-_gemini_client = genai.Client(api_key=LLM_API_KEY)
-_deepseek_client = OpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL) if DEEPSEEK_API_KEY else None
 
 _SYSTEM_PROMPT = """\
 You are a data-comparison assistant.  The user will describe how to compare two
@@ -106,60 +93,20 @@ def parse_question(
     """
     user_msg = _build_user_message(question, pre_meta, post_meta)
 
-    try:
-        response = _gemini_client.models.generate_content(
-            model=LLM_MODEL,
-            contents=user_msg,
-            config={
-                "system_instruction": _SYSTEM_PROMPT,
-                "temperature": 0.0,
-            },
-        )
-        raw = response.text
-        logger.debug("Gemini raw response: %s", raw)
+    def usable(raw: str) -> dict[str, Any]:
         params = _extract_json(raw)
-
-        # Validate structure
         if not isinstance(params.get("primary_keys"), list) or not params["primary_keys"]:
-            raise ValueError("Gemini did not return valid primary_keys")
-
+            raise ValueError("no primary_keys in the answer")
         return {
             "primary_keys": params["primary_keys"],
             "compare_columns": params.get("compare_columns"),
             "summary_mode": bool(params.get("summary_mode", False)),
         }
 
-    except Exception as exc:
-        logger.warning("Gemini call failed (%s), trying DeepSeek.", exc)
-
-    # ── DeepSeek fallback ──────────────────────────────────────────────────
-    if _deepseek_client is not None:
-        try:
-            ds_response = _deepseek_client.chat.completions.create(
-                model=DEEPSEEK_MODEL,
-                messages=[
-                    {"role": "system", "content": _SYSTEM_PROMPT},
-                    {"role": "user", "content": user_msg},
-                ],
-                temperature=0.0,
-            )
-            raw = ds_response.choices[0].message.content
-            logger.debug("DeepSeek raw response: %s", raw)
-            params = _extract_json(raw)
-
-            if not isinstance(params.get("primary_keys"), list) or not params["primary_keys"]:
-                raise ValueError("DeepSeek did not return valid primary_keys")
-
-            return {
-                "primary_keys": params["primary_keys"],
-                "compare_columns": params.get("compare_columns"),
-                "summary_mode": bool(params.get("summary_mode", False)),
-            }
-
-        except Exception as exc2:
-            logger.warning("DeepSeek call also failed (%s), falling back to auto-detect.", exc2)
-    else:
-        logger.warning("No DeepSeek API key configured, falling back to auto-detect.")
+    try:
+        return ai.complete(_SYSTEM_PROMPT, user_msg, temperature=0.0, accept=usable)
+    except ai.AIUnavailable as exc:
+        logger.warning("No AI answer (%s), falling back to auto-detect.", exc)
 
     return {
         "primary_keys": None,
