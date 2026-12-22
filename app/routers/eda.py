@@ -213,7 +213,7 @@ async def run_prechecks(
     material: bool = Form(True),
     sap_rules: bool = Form(True),
     domain: str = Form(""),
-    sheets: str = Form("", max_length=20_000),
+    rule_sheets: str = Form("", max_length=20_000),
     rule_status: str = Form("active", pattern="^(active|inactive|all)$"),
     job: str = Form("", max_length=64),
     file: UploadFile | None = File(None),
@@ -224,10 +224,13 @@ async def run_prechecks(
     """
     if not material and not sap_rules:
         raise HTTPException(400, "Select material pre-checks, SAP rules or both.")
+    # JSON list of the rule sheets (sheet names in SAP Rules, "" = no sheet) whose rules run; empty = every rule
     try:
-        picked = [str(s) for s in json.loads(sheets)] if sheets else []    # JSON list of sheet names; empty = all
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(400, "sheets must be a JSON list of sheet names.") from exc
+        picked = json.loads(rule_sheets) if rule_sheets else None
+    except ValueError:
+        picked = False
+    if picked is not None and not (isinstance(picked, list) and all(isinstance(s, str) for s in picked)):
+        raise HTTPException(400, "rule_sheets must be a JSON list of sheet names.")
     item, content = await _profile_and_upload(profile_id, project_id, file)
 
     def check() -> dict:
