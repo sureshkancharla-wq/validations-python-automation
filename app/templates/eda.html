@@ -205,6 +205,11 @@
     .pc-status.not_run { background: #eef2f7; color: var(--text-muted); }
     .pc-status.info { background: var(--sap-blue-pale); color: var(--sap-blue); }
     .pc-link { background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: var(--sap-blue); text-decoration: underline; cursor: pointer; }
+    .ct-box { margin: .6rem 0 .8rem; padding: .5rem .7rem; border: 1px solid var(--border); border-radius: var(--radius); }
+    .ct-box > summary { cursor: pointer; }
+    .fc-box { margin-top: 1rem; border-top: 1px solid var(--border); padding-top: .7rem; }
+    .fc-box > summary { cursor: pointer; margin-bottom: .5rem; }
+    .fc-none { color: var(--danger); font-weight: 700; }
     .pc-cond { font-family: var(--mono); font-size: .7rem; color: var(--text-muted); max-width: 420px; overflow-wrap: anywhere; }
     .pc-sub { width: auto; margin: .25rem 0; }
     .pc-sub th { position: static; }
@@ -341,6 +346,25 @@
           <button class="btn btn-primary" id="pc-run-btn" onclick="runPrechecks()">Run checks</button>
           <span class="muted" id="pc-file-status"></span>
         </div>
+        <details class="ct-box" id="ct-box">
+          <summary><b>Config tables</b> <span class="muted" id="ct-summary">— T134, T006, T023 … used to look up allowed values</span></summary>
+          <p class="muted" style="margin:.4rem 0">Upload SAP configuration tables once for this project; they are saved and used by every
+            check run. A rule such as <code>EXISTS IN T134</code> on field MTART and the material pre-checks look values up in them when the checked
+            file has no sheet of that name. Excel: one table per sheet, named after the sheet. CSV or a single sheet: give the name below.
+            Uploading a table with an existing name replaces it.</p>
+          <div class="pc-run">
+            <input type="file" id="ct-file" accept=".xlsx,.xls,.csv" aria-label="Config table file" />
+            <input type="text" id="ct-name" maxlength="60" placeholder="Table name, e.g. T134 (optional)" aria-label="Config table name" style="width:14rem" />
+            <button class="btn btn-secondary" id="ct-upload" onclick="uploadConfigTables()">Upload and save</button>
+          </div>
+          <div class="tbl-wrap" style="max-height:30vh">
+            <table>
+              <thead><tr><th>Table</th><th>Rows</th><th>Columns</th><th>File</th><th>Uploaded</th><th></th></tr></thead>
+              <tbody id="ct-body"></tbody>
+            </table>
+          </div>
+          <div class="muted" id="ct-empty" style="padding:.5rem 0"></div>
+        </details>
         <div class="progress hide" id="pc-progress"></div>
         <div id="pc-notes"></div>
         <div id="pc-results" class="hide">
@@ -361,6 +385,28 @@
             </table>
           </div>
           <div class="muted" id="pc-empty" style="padding:.8rem 0"></div>
+          <details class="fc-box" id="fc-box" open>
+            <summary><b>Field count summary</b> <span class="muted" id="fc-subtitle"></span></summary>
+            <div class="q-filters">
+              <select id="fc-show" aria-label="Fields to show" onchange="renderFieldCounts()">
+                <option value="">All fields</option><option value="failed">Fields with failed checks</option>
+                <option value="empty">Fields with no filled value</option><option value="unchecked">Fields without any check</option>
+              </select>
+              <input type="text" id="fc-search" aria-label="Search fields" placeholder="Search sheet or field…" oninput="renderFieldCounts()" />
+            </div>
+            <div class="tbl-wrap" style="max-height:50vh">
+              <table>
+                <thead><tr>
+                  <th>Sheet</th><th>Field</th><th title="All data rows of the sheet">Rows</th>
+                  <th title="Values that are not null, not blank and not only zeros (0, 000, 0.00)">Filled</th>
+                  <th>Null / blank</th><th>Only zeros</th><th>Fill %</th><th title="Distinct filled values">Distinct</th>
+                  <th>Checks</th><th>Failed</th><th>Errors</th><th>Pre-check / SAP rules</th>
+                </tr></thead>
+                <tbody id="fc-body"></tbody>
+              </table>
+            </div>
+            <div class="muted" id="fc-empty" style="padding:.6rem 0"></div>
+          </details>
         </div>
       </div>
     </section>
@@ -1063,7 +1109,77 @@ function setPrecheckRun(run) {
   document.getElementById('pc-subtitle').textContent = run
     ? ` — last run ${new Date(run.created_at).toLocaleString()}` : ' — computed locally, no AI';
   document.getElementById('pc-notes').innerHTML = (run?.options.notes || []).map(n => `<div class="pc-note">${esc(n)}</div>`).join('');
-  if (run) renderPrechecks();
+  if (run) { renderPrechecks(); renderFieldCounts(); }
+}
+
+// ── Config tables of the project ────────────────────────────────────
+async function loadConfigTables() {
+  try {
+    const r = await fetch('/eda/config-tables?' + PQ);
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    renderConfigTables(data.data);
+  } catch (e) { toast('Could not load config tables: ' + e.message, 'error'); }
+}
+
+function renderConfigTables(tables) {
+  document.getElementById('ct-summary').textContent = tables.length
+    ? `— ${tables.length} saved: ${tables.map(t => t.name).join(', ')}` : '— none saved yet (T134, T006, T023 … used to look up allowed values)';
+  document.getElementById('ct-body').innerHTML = tables.map(t => `<tr>
+      <td class="mono"><b>${esc(t.name)}</b></td><td>${fmt(t.row_count)}</td>
+      <td class="pc-cond">${esc(t.columns.join(', '))}</td><td>${esc(t.filename)}</td>
+      <td style="white-space:nowrap">${new Date(t.uploaded_at).toLocaleString()}</td>
+      <td><button class="btn btn-secondary" onclick="deleteConfigTable('${esc(t.table_id)}', '${esc(t.name)}')" aria-label="Remove ${esc(t.name)}">Remove</button></td>
+    </tr>`).join('');
+  document.getElementById('ct-empty').textContent = tables.length ? '' : 'No config tables saved for this project.';
+}
+
+async function uploadConfigTables() {
+  const input = document.getElementById('ct-file'), btn = document.getElementById('ct-upload');
+  if (!input.files.length) { toast('Choose an Excel or CSV file first.', 'error'); return; }
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Saving…';
+  try {
+    const fd = new FormData();
+    fd.append('file', input.files[0]); fd.append('project_id', PROJECT_ID);
+    fd.append('name', document.getElementById('ct-name').value.trim());
+    const r = await fetch('/eda/config-tables', { method: 'POST', body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    toast(`Saved ${data.data.map(t => `${t.name} (${fmt(t.row_count)} rows)`).join(', ')}. Run the checks again to use ${data.data.length > 1 ? 'them' : 'it'}.`, 'success');
+    input.value = ''; document.getElementById('ct-name').value = '';
+    await loadConfigTables();
+  } catch (e) { toast('Upload failed: ' + e.message, 'error'); }
+  finally { btn.disabled = false; btn.textContent = 'Upload and save'; }
+}
+
+async function deleteConfigTable(id, name) {
+  if (!confirm(`Remove config table ${name} from this project?`)) return;
+  try {
+    const r = await fetch(`/eda/config-tables/${encodeURIComponent(id)}?${PQ}`, { method: 'DELETE' });
+    if (!r.ok) throw new Error((await r.json()).detail || `HTTP ${r.status}`);
+    toast(`${name} removed.`, 'success');
+    await loadConfigTables();
+  } catch (e) { toast('Could not remove: ' + e.message, 'error'); }
+}
+
+function renderFieldCounts() {
+  const fields = PC.run?.summary.fields || [];
+  document.getElementById('fc-box').classList.toggle('hide', !PC.run);
+  document.getElementById('fc-subtitle').textContent = fields.length
+    ? ` — ${fmt(fields.length)} fields; filled values leave out nulls, blanks and values that are only zeros`
+    : ' — run the checks again to count the fields';
+  const show = document.getElementById('fc-show').value, q = document.getElementById('fc-search').value.trim().toLowerCase();
+  const shown = fields.filter(f => (!q || `${f.sheet} ${f.field}`.toLowerCase().includes(q)) &&
+    (!show || (show === 'failed' && f.failed) || (show === 'empty' && !f.filled) || (show === 'unchecked' && !f.checks)));
+  const pct = f => f.rows ? (100 * f.filled / f.rows).toFixed(f.filled === f.rows || !f.filled ? 0 : 1) + '%' : '—';
+  document.getElementById('fc-body').innerHTML = shown.map(f => `<tr>
+      <td>${esc(f.sheet)}</td><td class="col-name">${esc(f.field)}</td><td>${fmt(f.rows)}</td>
+      <td class="${f.filled ? '' : 'fc-none'}">${fmt(f.filled)}</td><td>${fmt(f.blank)}</td><td>${fmt(f.zero)}</td>
+      <td>${pct(f)}</td><td>${fmt(f.distinct)}</td><td>${fmt(f.checks || 0)}</td>
+      <td>${f.failed ? `<b>${fmt(f.failed)}</b>` : '0'}</td><td>${fmt(f.errors || 0)}</td>
+      <td style="white-space:nowrap"><a href="${esc(f.rule_ref)}" target="_blank" rel="noopener" title="Open the saved SAP rules for ${esc(f.field)}">Field rules ↗</a></td>
+    </tr>`).join('');
+  document.getElementById('fc-empty').textContent = fields.length && !shown.length ? 'No fields match the current filters.' : '';
 }
 
 function renderPrechecks() {
@@ -1190,6 +1306,7 @@ function sendToRules() {
     document.getElementById('project-chip').textContent = 'Project: ' + (p?.name || '—');
   } catch (_) {}
   loadHistory();
+  loadConfigTables();
   try {
     const r = await (await fetch('/rules/domains?' + PQ)).json();
     const sel = document.getElementById('domain'), runner = document.getElementById('pc-domain');

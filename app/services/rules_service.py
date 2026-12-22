@@ -378,6 +378,8 @@ class RulesService:
                 purge_files(cur)
                 cur.execute("DELETE FROM excel_pg_loads WHERE project_id = %s", (project_id,))
                 cur.execute("DELETE FROM excel_pg_mappings WHERE project_id = %s", (project_id,))
+                from app.services import config_tables       # imported here: that module imports this one
+                config_tables.delete_project(cur, project_id)
                 cur.execute("DELETE FROM sap_projects WHERE project_id = %s", (project_id,))
             conn.commit()
         return count

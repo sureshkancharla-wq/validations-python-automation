@@ -15,11 +15,13 @@ import pandas as pd
 from app.services import precheck_store, progress
 from app.services.material_prechecks import SECTIONS, find_base_sheet, run_material_prechecks
 from app.services.parallel import parallel_map, worker_count
-from app.services.precheck_core import OBJECT_KEYS, ResultBuilder, SourceWorkbook, alias_names, norm
+from app.services.precheck_core import OBJECT_KEYS, ResultBuilder, SourceWorkbook, alias_names, count_column, norm
 from app.services.rule_runner import DEFAULT_KEY, run_rules
 from app.services.rules_service import RulesService
 
 _RULES_PER_TASK = 12
+_COUNT_CELLS_PER_TASK = 2_000_000   # cells per field-count task
+FIELD_COUNTS = "__field_counts__"   # task section that counts filled values instead of checking
 _SECONDS_PER_CELL = 5e-6      # whole run, measured on 32 million cells; only used to move the progress bar
 
 
@@ -30,12 +32,14 @@ class Task(NamedTuple):
     section: str                  # material section, or "" for rules
     rules: list[dict[str, Any]]
     records_path: str
+    references: dict[str, pd.DataFrame] = {}   # the project's config tables, for look-ups only
 
 
 class TaskResult(NamedTuple):
     results: list[dict[str, Any]]
     groups: list[dict[str, Any]]
     records_path: str
+    fields: list[dict[str, Any]] = []
 
 
 def _only_columns(frames: dict[str, pd.DataFrame], fields: set[str]) -> dict[str, pd.DataFrame]:
@@ -56,9 +60,38 @@ def _rule_fields(rules: list[dict[str, Any]]) -> set[str]:
     return fields
 
 
+def _count_fields(task: Task) -> TaskResult:
+    fields = [{"sheet": sheet, "field": str(df.columns[i]), **count_column(df.iloc[:, i])}
+              for sheet, df in task.frames.items() for i in range(df.shape[1])]
+    Path(task.records_path).touch()     # no records, but every task hands over a file
+    return TaskResult([], [], task.records_path, fields)
+
+
+def _count_pieces(frames: dict[str, pd.DataFrame]) -> list[dict[str, pd.DataFrame]]:
+    """Columns of every sheet in file order, split into pieces of about the same size."""
+    pieces: list[dict[str, pd.DataFrame]] = []
+    current: dict[str, pd.DataFrame] = {}
+    cells = 0
+    for sheet, df in frames.items():
+        step = max(1, _COUNT_CELLS_PER_TASK // max(len(df), 1))
+        for start in range(0, df.shape[1], step):
+            part = df.iloc[:, start:start + step]
+            if current and cells + part.size > _COUNT_CELLS_PER_TASK:
+                pieces.append(current)
+                current, cells = {}, 0
+            # a sheet split across two pieces keeps its name in both
+            current[sheet] = pd.concat([current[sheet], part], axis=1) if sheet in current else part
+            cells += part.size
+    if current:
+        pieces.append(current)
+    return pieces
+
+
 def _run_task(task: Task) -> TaskResult:
     """Evaluate one task and write its records to a CSV file ready for COPY."""
-    workbook = SourceWorkbook(task.frames)
+    if task.section == FIELD_COUNTS:
+        return _count_fields(task)
+    workbook = SourceWorkbook(task.frames, task.references)
     out = ResultBuilder(workbook)
     if task.section:
         run_material_prechecks(workbook, out, [task.section])
@@ -74,7 +107,8 @@ def _run_task(task: Task) -> TaskResult:
 
 
 def evaluate(run_id: str, frames: dict[str, pd.DataFrame], material: bool, rules: list[dict[str, Any]],
-             folder: str, workers: int | None = None) -> Iterator[TaskResult]:
+             folder: str, workers: int | None = None,
+             references: dict[str, pd.DataFrame] | None = None) -> Iterator[TaskResult]:
     """Yield the result of every task in report order, using several processes for large files."""
     pieces = [(name, [], set(fields)) for name, fields in SECTIONS.items()] if material else []
     # Rules on the same field share a task, so its column is prepared once
@@ -82,8 +116,12 @@ def evaluate(run_id: str, frames: dict[str, pd.DataFrame], material: bool, rules
     for start in range(0, len(ordered), _RULES_PER_TASK):
         chunk = ordered[start:start + _RULES_PER_TASK]
         pieces.append(("", chunk, _rule_fields(chunk)))
+    counts = _count_pieces(frames)
+    pieces += [(FIELD_COUNTS, [], set())] * len(counts)
+    first_count = len(pieces) - len(counts)
     tasks = (
-        Task(run_id, _only_columns(frames, fields), section, chunk, str(Path(folder) / f"{n}.csv"))
+        Task(run_id, counts[n - first_count] if section == FIELD_COUNTS else _only_columns(frames, fields),
+             section, chunk, str(Path(folder) / f"{n}.csv"), {} if section == FIELD_COUNTS else references or {})
         for n, (section, chunk, fields) in enumerate(pieces)
     )
     cells = sum(df.size for df in frames.values())
@@ -93,7 +131,8 @@ def evaluate(run_id: str, frames: dict[str, pd.DataFrame], material: bool, rules
     def announce(n: int) -> None:
         section, chunk, _ = pieces[n]
         first = sum(len(c) for _, c, _ in pieces[:n]) + 1
-        text = (f"Pre-checks: {section.replace('_', ' ')}" if section
+        text = ("Counting filled values per field" if section == FIELD_COUNTS
+                else f"Pre-checks: {section.replace('_', ' ')}" if section
                 else f"SAP rules {first}-{first + len(chunk) - 1} of {len(rules)}")
         progress.report(n / len(pieces), f"{text} (step {n + 1} of {len(pieces)})", (n + 1) / len(pieces),
                         cells * _SECONDS_PER_CELL / len(pieces))
@@ -109,18 +148,27 @@ def evaluate(run_id: str, frames: dict[str, pd.DataFrame], material: bool, rules
 
 def run(
     project_id: str, profile_id: str, frames: dict[str, pd.DataFrame],
-    material: bool, sap_rules: bool, domain: str = "",
+    material: bool, sap_rules: bool, domain: str = "", references: dict[str, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     notes = []
-    options = {"material": material, "sap_rules": sap_rules, "domain": domain, "notes": notes}
+    references = references or {}
+    used = [name for name in references if SourceWorkbook(frames).find_sheet(name) is None]
+    options = {"material": material, "sap_rules": sap_rules, "domain": domain, "notes": notes, "config_tables": used}
+    if used:
+        notes.append(f"Config tables used for look-ups: {', '.join(f'{n} ({len(references[n]):,} rows)' for n in used)}.")
     if material and find_base_sheet(SourceWorkbook(frames)) is None:
         notes.append("Material pre-checks skipped: no sheet with a material number (MATNR) and material type (MTART) was found.")
         material = False
-    rules = RulesService().list_rules(project_id=project_id, domain=domain or None, is_active=True) if sap_rules else []
+    rules = RulesService().list_rules(project_id=project_id, domain=domain or None) if sap_rules else []
+    struck = sum(not r.get("is_active", True) for r in rules)
+    rules = [r for r in rules if r.get("is_active", True)]
     if sap_rules and not rules:
         notes.append("No active SAP rules found for this selection.")
+    if struck:
+        notes.append(f"{struck} SAP rule{'s' if struck != 1 else ''} switched off (struck through) in SAP Rules "
+                     f"{'were' if struck != 1 else 'was'} not run.")
     run_id = str(uuid.uuid4())[:12]
     with tempfile.TemporaryDirectory(prefix="prechecks_", ignore_cleanup_errors=True) as folder:
         precheck_store.save_run(run_id, project_id, profile_id, options,
-                                evaluate(run_id, frames, material, rules, folder))
+                                evaluate(run_id, frames, material, rules, folder, references=references))
     return precheck_store.get_run(profile_id, project_id)

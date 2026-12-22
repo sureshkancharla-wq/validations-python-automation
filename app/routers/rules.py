@@ -32,8 +32,9 @@ from app.services import ai
 from app.services.precheck_core import same_field
 from app.services.rule_generation import (
     SYSTEM_PROMPT, Call, amount_text, clean_rule, condition_problem, limit, merge, number, plan_general_calls,
-    plan_profile_calls, repair_message,
+    plan_profile_calls, repair_message, switched_off_note,
 )
+from app.services import config_tables
 from app.services.rules_service import rules_service
 from app.utils.file_sample import SAMPLE_ROWS, read_sample, workbook_head
 from app.utils.rules_excel import build_rules_workbook
@@ -258,8 +259,14 @@ def _request_text(domain_info: dict[str, Any], prompt: str, sub_topic: str = "")
 
 
 async def _generate(calls: list[Call], domain: str, count: int, project_id: str) -> dict[str, Any]:
-    """Run the AI calls a few at a time, then merge, check and number the rules."""
+    """Run the AI calls a few at a time, then merge, check and number the rules.
+
+    Saved rules the user switched off are named in each call, so the AI learns from what was not wanted.
+    """
     gate = asyncio.Semaphore(_CALLS_AT_ONCE)
+    existing = await run_in_threadpool(_library_rules, project_id, domain) if project_id else []
+    tables = config_tables.prompt_note(await run_in_threadpool(_config_tables, project_id)) if project_id else ""
+    calls = [call._replace(message=call.message + tables + switched_off_note(existing, call.columns)) for call in calls]
 
     async def ask(message: str) -> list[dict[str, Any]]:
         async with gate:
@@ -291,12 +298,19 @@ async def _generate(calls: list[Call], domain: str, count: int, project_id: str)
     failed = [call.label for call, answer in zip(calls, answers) if answer is None]
     if calls and len(failed) == len(calls):
         raise HTTPException(503, "LLM service unavailable. Check API keys in .env.")
-    existing = await run_in_threadpool(_library_rules, project_id, domain) if project_id else []
-    rules, known = merge([r for answer in answers for r in answer or []], existing)
-    rules = limit(rules, count)
+    merged = merge([r for answer in answers for r in answer or []], existing)
+    rules = limit(merged.rules, count)
     number(rules, domain, existing)
-    return {"rules": rules, "failed": failed, "already_saved": known,
-            "not_runnable": sum(bool(r["check_note"]) for r in rules)}
+    return {"rules": rules, "failed": failed, "already_saved": merged.known, "switched_off": merged.switched_off,
+            "updates": sum("updates" in r for r in rules), "not_runnable": sum(bool(r["check_note"]) for r in rules)}
+
+
+def _config_tables(project_id: str) -> list[dict[str, Any]]:
+    try:
+        return config_tables.list_tables(_resolve_project(project_id)["project_id"])
+    except Exception:                       # rule generation works without them
+        logger.warning("Config tables could not be read", exc_info=True)
+        return []
 
 
 def _library_rules(project_id: str, domain: str) -> list[dict[str, Any]]:
@@ -766,6 +780,7 @@ async def generate_rules(req: GenerateRulesRequest) -> JSONResponse:
         "status": "success", "data": outcome["rules"], "domain": req.domain,
         "sheets": [name for name, _ in sheet_blocks], "failed_sheets": outcome["failed"],
         "already_saved": outcome["already_saved"], "not_runnable": outcome["not_runnable"],
+        "switched_off": outcome["switched_off"], "updates": outcome["updates"],
     })
 
 
@@ -773,14 +788,25 @@ async def generate_rules(req: GenerateRulesRequest) -> JSONResponse:
 async def save_generated_rules(req: SaveGeneratedRequest) -> JSONResponse:
     """Persist a batch of LLM-generated rules to the project library."""
     project_id = _resolve_project(req.project_id)["project_id"]
+    new, updated = [], []
     for rule in req.rules:
+        rule.pop("check_note", None)
+        change = rule.pop("updates", None)
+        target = rules_service.get_rule(change["rule_id"]) if isinstance(change, dict) and change.get("rule_id") else None
+        if target and target["project_id"] == project_id:
+            # an add-on to a saved rule: new values, same rule (number, severity and on/off state are kept)
+            fields = {k: rule[k] for k in ("condition", "expected_value", "description", "error_message") if rule.get(k)}
+            updated.append(rules_service.update_rule(target["rule_id"], fields))
+            continue
         rule["project_id"] = project_id
         rule["domain"] = req.domain
         rule["sub_topic"] = req.sub_topic or rule.get("sub_topic", "")
         rule["source"] = "llm_generated"
-    created = rules_service.bulk_create_rules(req.rules)
+        new.append(rule)
+    created = rules_service.bulk_create_rules(new)
     return JSONResponse(
-        {"status": "success", "data": created, "count": len(created)}, status_code=201
+        {"status": "success", "data": created + updated, "count": len(created) + len(updated),
+         "created": len(created), "updated": len(updated)}, status_code=201
     )
 
 
@@ -1232,6 +1258,10 @@ async def analyze_file(
         summary_steps.append(f"**No answer for**: {', '.join(outcome['failed'])}. Try again for these.")
     if outcome["already_saved"]:
         summary_steps.append(f"Left out {outcome['already_saved']} rule(s) that are already in your library.")
+    if outcome["switched_off"]:
+        summary_steps.append(f"Left out {outcome['switched_off']} rule(s) like ones you switched off (struck through).")
+    if outcome["updates"]:
+        summary_steps.append(f"{outcome['updates']} rule(s) are new values for saved rules: saving them updates those rules.")
 
     # 8. Results
     severity_counts: dict[str, int] = {}

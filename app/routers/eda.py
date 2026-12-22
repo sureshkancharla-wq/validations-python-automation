@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from datetime import datetime
@@ -13,16 +14,18 @@ from fastapi.responses import JSONResponse, Response
 
 from app.config import MAX_UPLOAD_BYTES
 from app.routers.rules import _extract_excel_metadata, _resolve_project
-from app.services import eda_store, frame_cache, precheck_service, precheck_store, progress
+from app.services import config_tables, eda_store, frame_cache, precheck_service, precheck_store, progress
 from app.services.eda_service import (
     PROMPT_CHAR_LIMIT,
     READ_SECONDS_PER_MB,
+    _read_frames,
     duplicate_combinations,
     load_frames,
     profile_file,
     prompt_header,
     sheet_prompt_block,
 )
+from app.services.rules_service import RulesService
 from app.utils.eda_report_excel import build_quality_workbook
 from app.utils.precheck_report_excel import MAX_ROWS_PER_CHECK, build_records_workbook
 
@@ -30,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/eda", tags=["EDA"])
 
-_REPORT_VERSION = "2"  # raise when the report layout changes, so saved reports are rebuilt
+_REPORT_VERSION = "3"  # raise when the report layout changes, so saved reports are rebuilt
 
 
 def _excel_response(content: bytes, filename: str) -> Response:
@@ -166,16 +169,23 @@ async def get_history_item(profile_id: str, project_id: str = "") -> JSONRespons
     return JSONResponse({"status": "success", "data": profile, "prompt": _prompt(profile), "history": item})
 
 
-def _report(profile_id: str, project_id: str, profile: dict, site: str) -> bytes:
-    """Generated once, then served from the database until the checks run again."""
+def _saved_rules(run: dict | None, project_id: str) -> list[dict]:
+    """Active saved rules for the SAP Rules sheet, when the run itself did not include SAP rules."""
+    if not run or any(r["source"] == "rule" for r in run["results"]):
+        return []
+    return RulesService().list_rules(project_id=project_id, domain=run["options"].get("domain") or None, is_active=True)
+
+
+def _report(profile_id: str, project_id: str, profile: dict) -> bytes:
+    """Generated once, then served from the database until the checks run again (or the saved rules change)."""
     run = precheck_store.get_run(profile_id, project_id, with_groups=True)
-    version = f"{_REPORT_VERSION}:{run['run_id'] if run else ''}:{site}"
+    library = _saved_rules(run, project_id)
+    rules_state = hashlib.sha1(repr(sorted((r["rule_id"], str(r.get("updated_at"))) for r in library)).encode()).hexdigest()[:12]
+    version = f"{_REPORT_VERSION}:{run['run_id'] if run else ''}:{rules_state if library else ''}"
     content = eda_store.get_report(profile_id, version)
     if content is None:
-        for result in run["results"] if run else []:
-            result["rule_ref"] = site + result["rule_ref"]   # a workbook needs the full address
         failing = precheck_store.failing_records(run, MAX_ROWS_PER_CHECK) if run else []
-        content = build_quality_workbook(profile, run, failing)
+        content = build_quality_workbook(profile, run, failing, library)
         eda_store.save_report(profile_id, version, content)
     return content
 
@@ -190,8 +200,7 @@ async def download_quality_report(request: Request, profile_id: str, project_id:
     profile = item["profile"]
     if "quality" not in profile:
         raise HTTPException(409, "This profile was created before the normalization report existed — re-run profiling.")
-    content = await run_in_threadpool(_report, profile_id, project["project_id"], profile,
-                                      str(request.base_url).rstrip("/"))
+    content = await run_in_threadpool(_report, profile_id, project["project_id"], profile)
     stem = re.sub(r"[^A-Za-z0-9_-]+", "_", profile["filename"].rsplit(".", 1)[0]).strip("_") or "data"
     return _excel_response(content, f"Profiling_Report_{stem}_{datetime.now():%Y%m%d}.xlsx")
 
@@ -221,8 +230,9 @@ async def run_prechecks(
         progress.report(0, "Loading the saved file" if parsed else "Reading the file", share,
                         item["file_size"] / 2**20 * seconds_per_mb)
         frames = _source_frames(item, content)
+        references = config_tables.load(item["project_id"])
         with progress.part(share, 1):
-            return precheck_service.run(item["project_id"], profile_id, frames, material, sap_rules, domain)
+            return precheck_service.run(item["project_id"], profile_id, frames, material, sap_rules, domain, references)
 
     try:
         with progress.track(job):
@@ -270,6 +280,46 @@ async def export_precheck_records(
     content = await run_in_threadpool(build_records_workbook, result, bucket, rows)
     name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"{result['id']}_{bucket}").strip("_")
     return _excel_response(content, f"Records_{name}_{datetime.now():%Y%m%d}.xlsx")
+
+
+# ── Config tables (T134, T006 …) of a project, used by every check run ─────────
+@router.get("/config-tables")
+async def list_config_tables(project_id: str = "") -> JSONResponse:
+    project = _resolve_project(project_id)
+    return JSONResponse({"status": "success", "data": await run_in_threadpool(config_tables.list_tables, project["project_id"])})
+
+
+@router.post("/config-tables")
+async def upload_config_tables(
+    file: UploadFile = File(...), project_id: str = Form(""), name: str = Form("", max_length=60),
+) -> JSONResponse:
+    """Store the tables of an Excel or CSV file: one per sheet, or the given name for a single table."""
+    project = _resolve_project(project_id)
+    filename = (file.filename or "config.xlsx")[:200]
+    content = await file.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
+
+    def store() -> list[dict]:
+        frames, _ = _read_frames(content, filename)
+        return config_tables.save_upload(project["project_id"], frames, filename, name)
+
+    try:
+        saved = await run_in_threadpool(store)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Config table upload failed for %s", filename)
+        raise HTTPException(400, f"Could not read file: {exc}") from exc
+    return JSONResponse({"status": "success", "data": saved})
+
+
+@router.delete("/config-tables/{table_id}")
+async def delete_config_table(table_id: str, project_id: str = "") -> JSONResponse:
+    project = _resolve_project(project_id)
+    if not await run_in_threadpool(config_tables.delete, project["project_id"], table_id):
+        raise HTTPException(404, "Config table not found in this project.")
+    return JSONResponse({"status": "success"})
 
 
 @router.delete("/history/{profile_id}")
