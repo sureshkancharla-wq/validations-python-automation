@@ -111,7 +111,7 @@ class EndpointTests(unittest.TestCase):
                 {"action": "create", "after": {"rule_name": "Net weight not above gross", "field_name": "NTGEW",
                                                "condition": "NTGEW <= BRGEW"}},
                 {"action": "strike", "rule_id": "elsewhere"}, {"action": "none", "rule_id": "d"}]}).json()
-        self.assertEqual(body["data"], {"strike": 1, "reactivate": 1, "update": 1, "create": 1})
+        self.assertEqual(body["data"], {"strike": 1, "reactivate": 1, "update": 1, "create": 1, "already_saved": 0})
         calls = [c.args for c in service.update_rule.call_args_list]
         self.assertEqual(calls, [("a", {"is_active": False}), ("c", {"is_active": True}),
                                  ("b", {"condition": "MTART IN ('HALB','FERT')"})])     # an update cannot switch a rule off

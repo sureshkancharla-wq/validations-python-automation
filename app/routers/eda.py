@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from datetime import datetime
@@ -212,6 +213,8 @@ async def run_prechecks(
     material: bool = Form(True),
     sap_rules: bool = Form(True),
     domain: str = Form(""),
+    sheets: str = Form("", max_length=20_000),
+    rule_status: str = Form("active", pattern="^(active|inactive|all)$"),
     job: str = Form("", max_length=64),
     file: UploadFile | None = File(None),
 ) -> JSONResponse:
@@ -221,6 +224,10 @@ async def run_prechecks(
     """
     if not material and not sap_rules:
         raise HTTPException(400, "Select material pre-checks, SAP rules or both.")
+    try:
+        picked = [str(s) for s in json.loads(sheets)] if sheets else []    # JSON list of sheet names; empty = all
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, "sheets must be a JSON list of sheet names.") from exc
     item, content = await _profile_and_upload(profile_id, project_id, file)
 
     def check() -> dict:
@@ -232,7 +239,8 @@ async def run_prechecks(
         frames = _source_frames(item, content)
         references = config_tables.load(item["project_id"])
         with progress.part(share, 1):
-            return precheck_service.run(item["project_id"], profile_id, frames, material, sap_rules, domain, references)
+            return precheck_service.run(item["project_id"], profile_id, frames, material, sap_rules, domain, references,
+                                        picked, rule_status)
 
     try:
         with progress.track(job):

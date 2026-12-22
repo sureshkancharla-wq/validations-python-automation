@@ -33,7 +33,8 @@ from app.models.schemas import (
 from app.services import ai
 from app.services.precheck_core import same_field
 from app.services.rule_generation import (
-    SYSTEM_PROMPT, Call, amount_text, clean_rule, condition_problem, limit, merge, number, plan_general_calls,
+    SYSTEM_PROMPT, Call, amount_text, clean_rule, condition_problem, drop_saved, free_numbers, limit, merge, number,
+    plan_general_calls,
     plan_profile_calls, repair_message, switched_off_note,
 )
 from app.services import config_tables, rule_feedback, rule_history
@@ -819,7 +820,7 @@ async def generate_rules(req: GenerateRulesRequest) -> JSONResponse:
 
 @router.post("/save-generated")
 async def save_generated_rules(req: SaveGeneratedRequest) -> JSONResponse:
-    """Persist a batch of LLM-generated rules to the project library."""
+    """Persist a batch of LLM-generated rules to the project library; rules already saved are skipped, not copied."""
     project_id = _resolve_project(req.project_id)["project_id"]
     with rule_history.batch(f"Saved {len(req.rules)} AI rule{'s' if len(req.rules) != 1 else ''}"):
         new, updated = [], []
@@ -837,10 +838,15 @@ async def save_generated_rules(req: SaveGeneratedRequest) -> JSONResponse:
             rule["sub_topic"] = req.sub_topic or rule.get("sub_topic", "")
             rule["source"] = "llm_generated"
             new.append(rule)
+        library = rules_service.list_rules(project_id=project_id, domain=req.domain)
+        new, skipped = drop_saved(new, library)
+        free_numbers(new, req.domain, library)
         created = rules_service.bulk_create_rules(new)
     return JSONResponse(
         {"status": "success", "data": created + updated, "count": len(created) + len(updated),
-         "created": len(created), "updated": len(updated)}, status_code=201
+         "created": len(created), "updated": len(updated), "skipped": len(skipped),
+         "skipped_rules": [{"rule_name": r.get("rule_name", ""), "saved_as": r["saved_as"], "saved_active": r["saved_active"]}
+                           for r in skipped]}, status_code=201
     )
 
 
@@ -881,7 +887,7 @@ async def apply_feedback(req: FeedbackApplyRequest) -> JSONResponse:
 
 def _apply_feedback(req: FeedbackApplyRequest, project_id: str) -> dict[str, int]:
     """Carry out the confirmed actions; one history batch is open around this."""
-    done = {"strike": 0, "reactivate": 0, "update": 0, "create": 0}
+    done = {"strike": 0, "reactivate": 0, "update": 0, "create": 0, "already_saved": 0}
     new: list[dict[str, Any]] = []
     for act in req.actions:
         kind = act.get("action")
@@ -908,8 +914,11 @@ def _apply_feedback(req: FeedbackApplyRequest, project_id: str) -> dict[str, int
             rules_service.update_rule(saved["rule_id"], {"is_active": False})
         done[kind] += 1
     if new:
-        number(new, req.domain, rules_service.list_rules(project_id=project_id, domain=req.domain))
+        library = rules_service.list_rules(project_id=project_id, domain=req.domain)
+        new, skipped = drop_saved(new, library)
+        number(new, req.domain, library)
         done["create"] = len(rules_service.bulk_create_rules(new))
+        done["already_saved"] = len(skipped)
     return done
 
 

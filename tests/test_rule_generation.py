@@ -130,5 +130,28 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(status, 200)
 
 
+class SaveTwiceTests(unittest.TestCase):
+    """Saving a rule that the library already has must not add a copy with another error number."""
+
+    def test_rule_already_saved_is_skipped(self):
+        library = [{"rule_id": "1", "field_name": "MATNR", "condition": "NOT NULL", "error_number": "MM-001", "is_active": True},
+                   {"rule_id": "2", "field_name": "VOLEH", "condition": "EXISTS IN T006", "error_number": "MM-002", "is_active": False}]
+        rules = [{"rule_name": "a", "field_name": "MATNR", "condition": "matnr is not null", "error_number": "MM-007"},
+                 {"rule_name": "b", "field_name": "VOLEH", "condition": "EXISTS IN  T006", "error_number": "MM-008"},
+                 {"rule_name": "c", "field_name": "BRGEW", "condition": "BRGEW >= 0", "error_number": "MM-009"},
+                 {"rule_name": "c again", "field_name": "BRGEW", "condition": "BRGEW >= 0", "error_number": "MM-010"},
+                 {"rule_name": "d", "field_name": "MATNR", "condition": "NOT NULL", "updates": {"rule_id": "1"}}]
+        kept, skipped = g.drop_saved(rules, library)
+        self.assertEqual([r["rule_name"] for r in kept], ["c", "d"])
+        self.assertEqual([(r["rule_name"], r["saved_as"], r["saved_active"]) for r in skipped],
+                         [("a", "MM-001", True), ("b", "MM-002", False), ("c again", "", True)])
+
+    def test_clashing_numbers_move_to_the_next_free_one(self):
+        library = [{"error_number": "MM-001"}, {"error_number": "MM-004"}]
+        rules = [{"error_number": "MM-001"}, {"error_number": "MM-002"}, {"error_number": "MM-002"}, {}]
+        g.free_numbers(rules, "material_master", library)
+        self.assertEqual([r["error_number"] for r in rules], ["MM-005", "MM-002", "MM-006", "MM-007"])
+
+
 if __name__ == "__main__":
     unittest.main()
