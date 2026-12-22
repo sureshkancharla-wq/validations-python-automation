@@ -6,6 +6,7 @@ import html
 import io
 import re
 import zipfile
+from concurrent.futures.process import BrokenProcessPool
 from datetime import date, datetime
 from itertools import groupby
 from typing import Any
@@ -343,9 +344,41 @@ _READ_SHARE = 0.48
 READ_SECONDS_PER_MB = 1.2
 # profiling costs ~8 µs a cell; starting workers on Windows takes ~2 s, so they pay off from about 4 s of work
 _PARALLEL_FROM_CELLS = 500_000
+_SEND_CELLS = 1_000_000       # larger sheets are not copied into a worker for the whole-row checks
 _COLUMN_SHARE = 0.8            # of the profiling after reading: column checks, then whole-row checks
 _SECONDS_BEFORE, _SECONDS_COLUMNS, _SECONDS_AFTER, _SECONDS_RELATIONS = 4e-7, 3.2e-6, 1.5e-7, 5e-7    # per cell
 _AHEAD = 6                     # columns finish in groups, so the bar moves on towards the next few
+
+
+def _all_sheet_checks(
+    cleaned: dict[str, pd.DataFrame], code_like: dict[str, set[str]], pool: Any, work_cells: float,
+) -> dict[str, dict[str, Any]]:
+    """Whole-row checks of every sheet. Sheets up to _SEND_CELLS go to the workers while this process does the
+    larger ones itself: a large sheet would have to be copied whole into a worker, which costs memory and time."""
+    seconds = work_cells * (_SECONDS_AFTER + _SECONDS_RELATIONS + _SECONDS_BEFORE)
+    progress.report(0, "Looking for duplicates and comparing columns", 1, seconds)
+    futures: dict[str, Any] = {}
+    if pool is not None and len(cleaned) > 1:
+        for n, df in cleaned.items():
+            if df.size <= _SEND_CELLS:
+                try:
+                    futures[n] = pool.submit(_sheet_checks, (n, df, code_like[n]))
+                except (BrokenProcessPool, RuntimeError, OSError):
+                    break
+    results: dict[str, dict[str, Any]] = {}
+    for n, df in cleaned.items():
+        if n not in futures:
+            results[n] = _sheet_checks((n, df, code_like[n]))
+            progress.report(len(results) / len(cleaned), f'Sheet "{n}": duplicates and relations checked', 1,
+                            seconds * (len(cleaned) - len(results)) / len(cleaned))
+    for n, future in futures.items():
+        try:
+            results[n] = future.result()
+        except BrokenProcessPool:
+            results[n] = _sheet_checks((n, cleaned[n], code_like[n]))
+        progress.report(len(results) / len(cleaned), f'Sheet "{n}": duplicates and relations checked', 1,
+                        seconds * (len(cleaned) - len(results)) / len(cleaned))
+    return {n: results[n] for n in cleaned}
 
 
 def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -364,7 +397,6 @@ def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] |
     columns: dict[str, list[dict[str, Any]]] = {n: [] for n in cleaned}
     column_findings: dict[str, list[dict[str, Any]]] = {n: [] for n in cleaned}
     code_like: dict[str, set[str]] = {n: set() for n in cleaned}
-    checks: dict[str, dict[str, Any]] = {}
     tasks = ((n, c, df[c], len(df)) for n, df in cleaned.items() for c in kept[n])
     per_column = cells * _SECONDS_COLUMNS / total_columns / speed
     with progress.part(_READ_SHARE, 1), shared_pool(workers) as pool:
@@ -383,18 +415,7 @@ def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] |
                 progress.report(done / total_columns, f'Sheet "{n}": checked column {done:,} of {total_columns:,}',
                                 min(total_columns, done + _AHEAD) / total_columns, per_column * _AHEAD)
         with progress.part(_COLUMN_SHARE, 1):
-            # one sheet gains nothing from a worker: sending it there would only copy it
-            sheet_workers = workers if len(cleaned) > 1 else 1
-            sheet_tasks = ((n, df, code_like[n]) for n, df in cleaned.items())
-            finished = 0
-            progress.report(0, "Looking for duplicates and comparing columns", 1,
-                            cells * (_SECONDS_AFTER + _SECONDS_RELATIONS + _SECONDS_BEFORE) / speed)
-            for n, result in zip(cleaned, parallel_map(_sheet_checks, sheet_tasks, sheet_workers, pool)):
-                checks[n] = result
-                finished += 1
-                progress.report(finished / len(cleaned), f'Sheet "{n}": duplicates and relations checked', 1,
-                                cells * (_SECONDS_AFTER + _SECONDS_RELATIONS + _SECONDS_BEFORE) / speed
-                                * (len(cleaned) - finished) / len(cleaned))
+            checks = _all_sheet_checks(cleaned, code_like, pool, cells / speed)
 
     sheets: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
