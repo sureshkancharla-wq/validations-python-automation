@@ -39,19 +39,30 @@ def attach_file(profile_id: str, content: bytes) -> None:
         conn.commit()
 
 
-def stored_frames(digest: str, filename: str) -> dict[str, pd.DataFrame]:
-    """Sheets of a stored file: from the parsed copy on disk, else read again from the database."""
+def stored_content(digest: str) -> bytes:
+    """The bytes of a stored file."""
+    content = bytearray()
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM eda_file_chunks WHERE file_hash = %s", (digest,))
+            for seq in range(cur.fetchone()[0]):
+                cur.execute("SELECT data FROM eda_file_chunks WHERE file_hash = %s AND seq = %s", (digest, seq))
+                content += cur.fetchone()[0]
+    return bytes(content)
+
+
+def stored_parsed(digest: str, filename: str) -> tuple[dict[str, pd.DataFrame], set[str]]:
+    """(sheets, names of sheets whose description row was removed) of a stored file: from the parsed copy on disk,
+    else read again from the database."""
     parsed = frame_cache.load(digest, "." + filename.lower().rpartition(".")[2])
     if parsed is None:
-        content = bytearray()
-        with _conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM eda_file_chunks WHERE file_hash = %s", (digest,))
-                for seq in range(cur.fetchone()[0]):
-                    cur.execute("SELECT data FROM eda_file_chunks WHERE file_hash = %s AND seq = %s", (digest, seq))
-                    content += cur.fetchone()[0]
-        parsed = load_frames(bytes(content), filename)
-    return parsed[0]
+        parsed = load_frames(stored_content(digest), filename)
+    return parsed
+
+
+def stored_frames(digest: str, filename: str) -> dict[str, pd.DataFrame]:
+    """Sheets of a stored file: from the parsed copy on disk, else read again from the database."""
+    return stored_parsed(digest, filename)[0]
 
 
 def get_report(profile_id: str, version: str) -> bytes | None:

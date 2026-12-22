@@ -68,8 +68,8 @@ class MeaningTests(unittest.TestCase):
         self.assertIn("- VPSTA  (sheet MARA_MAKT)", calls[0])
         self.assertEqual(calls[0].count("VPSTA"), 1)              # the same header on two sheets is asked once
         shown = fm.meanings(["VPSTA", "Revision Valid From", "Odd Col"])
-        self.assertEqual(shown["VPSTA"], "MARA-VPSTA: Maintenance status of complete material")
-        self.assertEqual(shown["Revision Valid From"], "MARA-AEDAT: Revision valid-from date")
+        self.assertEqual(shown["VPSTA"], "MARA-VPSTA: Maintenance status of complete material (AI)")
+        self.assertEqual(shown["Revision Valid From"], "MARA-AEDAT: Revision valid-from date (AI)")
         self.assertEqual(shown["Odd Col"], "")                     # unknown stays empty ...
         fm.fill([("VPSTA", "x"), ("Odd Col", "x"), ("revision valid from", "x")], ask)
         self.assertEqual(len(calls), 1)                            # ... and nothing is asked a second time
@@ -101,6 +101,27 @@ class ReportColumnTests(unittest.TestCase):
         values = [[c.value for c in row] for row in ws.iter_rows()]
         self.assertTrue(any(r[2] == "VPSTA" and r[3] == "MARA-VPSTA: Maintenance status" for r in values))
         self.assertTrue(any(r[2] == "MATNR" and r[3] == "MARA: Material number" for r in values))
+
+
+class TableContentTests(unittest.TestCase):
+    def test_every_column_of_a_profile_is_listed_with_its_sheet(self):
+        profile = {"sheets": [{"name": "MARA_MAKT", "columns": [{"name": "MATNR"}, {"name": "KZUMW"}, {"name": " "}]},
+                              {"name": "Basic Data", "columns": [{"name": "Cons Indicator"}]}]}
+        self.assertEqual(fm.profile_pairs(profile),
+                         [("MATNR", "MARA_MAKT"), ("KZUMW", "MARA_MAKT"), ("Cons Indicator", "Basic Data")])
+
+    def test_built_in_fields_are_copied_into_the_table_with_their_aliases(self):
+        class Cursor:
+            rows = []
+
+            def executemany(self, sql, rows):
+                self.rows = rows
+        cur = Cursor()
+        fm._seed_builtin(cur)
+        by_key = {r[0]: r for r in cur.rows}
+        self.assertEqual(by_key["MATNR"][2:], ("MATNR", "MARA", "Material number"))
+        self.assertEqual(by_key["MAKTX2"][2:], ("MAKTX", "MAKT", "Material description"))   # alias of MAKTX
+        self.assertGreaterEqual(len(by_key), len(fm.sap_fields.FIELDS))
 
 
 if __name__ == "__main__":
