@@ -103,6 +103,9 @@
     tbody td { padding: .45rem .55rem; border-bottom: 1px solid var(--border-light); vertical-align: top; }
     tbody tr:nth-child(even) td { background: #fafbfc; }
     .col-name { font-weight: 600; white-space: nowrap; }
+    .fc-meaning { min-width: 12rem; max-width: 22rem; font-size: .8rem; }
+    .fc-edit { background: none; border: none; cursor: pointer; color: var(--text-muted); padding: 0 .2rem; font-size: .8rem; opacity: .5; }
+    tr:hover .fc-edit { opacity: 1; }
     .mand { color: var(--danger); font-weight: 700; }
     .type { display: inline-block; font-size: .66rem; font-weight: 700; text-transform: uppercase; padding: .1rem .4rem; border-radius: 4px; background: #eef2f7; color: #374151; white-space: nowrap; }
     .type.empty { background: var(--danger-pale); color: var(--danger); }
@@ -421,7 +424,7 @@
             <div class="tbl-wrap" style="max-height:50vh">
               <table>
                 <thead><tr>
-                  <th>Sheet</th><th>Field</th><th title="All data rows of the sheet">Rows</th>
+                  <th>Sheet</th><th>Field</th><th title="From the SAP field list; unknown fields are looked up once by the AI and stored. ✎ to correct.">SAP meaning</th><th title="All data rows of the sheet">Rows</th>
                   <th title="Values that are not null, not blank and not only zeros (0, 000, 0.00)">Filled</th>
                   <th>Null / blank</th><th>Only zeros</th><th>Fill %</th><th title="Distinct filled values">Distinct</th>
                   <th>Checks</th><th>Failed</th><th>Errors</th><th>Pre-check / SAP rules</th>
@@ -1192,7 +1195,7 @@ function setPrecheckRun(run) {
   document.getElementById('pc-subtitle').textContent = run
     ? ` — last run ${new Date(run.created_at).toLocaleString()}` : ' — computed locally, no AI';
   document.getElementById('pc-notes').innerHTML = (run?.options.notes || []).map(n => `<div class="pc-note">${esc(n)}</div>`).join('');
-  if (run) { renderPrechecks(); renderFieldCounts(); }
+  if (run) { renderPrechecks(); refreshMeanings(S.historyId); }
 }
 
 // ── Config tables of the project ────────────────────────────────────
@@ -1245,6 +1248,41 @@ async function deleteConfigTable(id, name) {
   } catch (e) { toast('Could not remove: ' + e.message, 'error'); }
 }
 
+async function editMeaning(field) {
+  const now = (PC.run?.summary.fields || []).find(f => String(f.field) === field)?.meaning || '';
+  const typed = prompt(`SAP meaning of "${field}" (for example "MARA-VPSTA: Maintenance status"). It is used for this field in every file.`, now);
+  if (typed === null) return;
+  try {
+    const r = await fetch('/eda/field-meanings', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ column: field, meaning: typed.trim() }) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.status);
+    (PC.run?.summary.fields || []).forEach(f => { if (String(f.field).toUpperCase().replace(/[^A-Z0-9]/g, '') === field.toUpperCase().replace(/[^A-Z0-9]/g, '')) f.meaning = data.data.text; });
+    renderFieldCounts();
+    toast('Meaning saved.', 'success');
+  } catch (e) { toast('Could not save the meaning: ' + e.message, 'error'); }
+}
+
+// Unknown fields are looked up by the AI in the background after a run is shown; fetch the run again to show them.
+async function refreshMeanings(id) {
+  PC.meaningsPending = (PC.run?.summary.fields || []).some(f => !f.meaning);
+  renderFieldCounts();
+  for (const wait of [8000, 20000, 40000]) {
+    if (!PC.meaningsPending) break;
+    await new Promise(r => setTimeout(r, wait));
+    if (id !== S.historyId || !PC.run) return;
+    try {
+      const run = (await (await fetch(pcUrl('?' + PQ))).json()).data;
+      if (!run || run.run_id !== PC.run.run_id) return;
+      const byKey = new Map(run.summary.fields.map(f => [f.sheet + '\u0000' + f.field, f.meaning]));
+      PC.run.summary.fields.forEach(f => { f.meaning = byKey.get(f.sheet + '\u0000' + f.field) || f.meaning; });
+    } catch (_) { break; }
+    renderFieldCounts();
+  }
+  PC.meaningsPending = false;
+  renderFieldCounts();
+}
+
 function renderFieldCounts() {
   const fields = PC.run?.summary.fields || [];
   document.getElementById('fc-box').classList.toggle('hide', !PC.run);
@@ -1252,11 +1290,14 @@ function renderFieldCounts() {
     ? ` — ${fmt(fields.length)} fields; filled values leave out nulls, blanks and values that are only zeros`
     : ' — run the checks again to count the fields';
   const show = document.getElementById('fc-show').value, q = document.getElementById('fc-search').value.trim().toLowerCase();
-  const shown = fields.filter(f => (!q || `${f.sheet} ${f.field}`.toLowerCase().includes(q)) &&
+  const shown = fields.filter(f => (!q || `${f.sheet} ${f.field} ${f.meaning || ''}`.toLowerCase().includes(q)) &&
     (!show || (show === 'failed' && f.failed) || (show === 'empty' && !f.filled) || (show === 'unchecked' && !f.checks)));
   const pct = f => f.rows ? (100 * f.filled / f.rows).toFixed(f.filled === f.rows || !f.filled ? 0 : 1) + '%' : '—';
   document.getElementById('fc-body').innerHTML = shown.map(f => `<tr>
-      <td>${esc(f.sheet)}</td><td class="col-name">${esc(f.field)}</td><td>${fmt(f.rows)}</td>
+      <td>${esc(f.sheet)}</td><td class="col-name">${esc(f.field)}</td>
+      <td class="fc-meaning">${f.meaning ? esc(f.meaning) : `<span class="muted">${PC.meaningsPending ? 'Looking up…' : 'Unknown'}</span>`}
+        <button class="fc-edit" title="Type the meaning of ${esc(f.field)}; it is kept for every file" onclick="editMeaning(${JSON.stringify(String(f.field)).replace(/"/g, '&quot;')})">✎</button></td>
+      <td>${fmt(f.rows)}</td>
       <td class="${f.filled ? '' : 'fc-none'}">${fmt(f.filled)}</td><td>${fmt(f.blank)}</td><td>${fmt(f.zero)}</td>
       <td>${pct(f)}</td><td>${fmt(f.distinct)}</td><td>${fmt(f.checks || 0)}</td>
       <td>${f.failed ? `<b>${fmt(f.failed)}</b>` : '0'}</td><td>${fmt(f.errors || 0)}</td>

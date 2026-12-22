@@ -9,13 +9,15 @@ import re
 from datetime import datetime
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
 from app.config import MAX_UPLOAD_BYTES
 from app.routers.rules import _extract_excel_metadata, _resolve_project
-from app.services import config_tables, eda_store, frame_cache, precheck_service, precheck_store, progress
+from app.services import (
+    ai, config_tables, eda_store, field_meanings, frame_cache, precheck_service, precheck_store, progress,
+)
 from app.services.eda_service import (
     PROMPT_CHAR_LIMIT,
     READ_SECONDS_PER_MB,
@@ -182,7 +184,8 @@ def _report(profile_id: str, project_id: str, profile: dict) -> bytes:
     run = precheck_store.get_run(profile_id, project_id, with_groups=True)
     library = _saved_rules(run, project_id)
     rules_state = hashlib.sha1(repr(sorted((r["rule_id"], str(r.get("updated_at"))) for r in library)).encode()).hexdigest()[:12]
-    version = f"{_REPORT_VERSION}:{run['run_id'] if run else ''}:{rules_state if library else ''}"
+    meanings = hashlib.sha1(repr([f.get("meaning") for f in (run or {}).get("summary", {}).get("fields", [])]).encode()).hexdigest()[:8]
+    version = f"{_REPORT_VERSION}:{run['run_id'] if run else ''}:{rules_state if library else ''}:{meanings}"
     content = eda_store.get_report(profile_id, version)
     if content is None:
         failing = precheck_store.failing_records(run, MAX_ROWS_PER_CHECK) if run else []
@@ -209,6 +212,7 @@ async def download_quality_report(request: Request, profile_id: str, project_id:
 @router.post("/history/{profile_id}/prechecks")
 async def run_prechecks(
     profile_id: str,
+    background: BackgroundTasks,
     project_id: str = Form(""),
     material: bool = Form(True),
     sap_rules: bool = Form(True),
@@ -250,14 +254,56 @@ async def run_prechecks(
             run = await run_in_threadpool(check)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    _queue_meanings(background, run)
     return JSONResponse({"status": "success", "data": run})
 
 
+def _queue_meanings(background: BackgroundTasks, run: dict | None) -> None:
+    """Fields the SAP dictionary does not know get a meaning from the AI once, after the answer is sent."""
+    pairs = [(f["field"], f["sheet"]) for f in (run or {}).get("summary", {}).get("fields", []) if not f.get("meaning")]
+    if pairs:
+        background.add_task(fill_field_meanings, pairs)
+
+
+def fill_field_meanings(pairs: list[tuple[str, str]]) -> int:
+    """Store meanings for fields without one; quiet when no AI is configured or it does not answer."""
+    if not pairs:
+        return 0
+    ask = lambda system, user: ai.complete(system, user, temperature=0.1, max_tokens=8000, json_output=True,
+                                           accept=field_meanings.parse)
+    try:
+        return field_meanings.fill(pairs, ask)
+    except Exception as exc:          # a background help: never fails a request
+        logger.warning("field meanings not filled: %s", exc)
+        return 0
+
+
+@router.get("/field-meanings")
+async def get_field_meanings() -> JSONResponse:
+    """Stored meanings of fields the built-in SAP dictionary does not know."""
+    rows = await run_in_threadpool(field_meanings.list_all)
+    return JSONResponse({"status": "success", "data": [{**r, "updated_at": str(r["updated_at"])} for r in rows]})
+
+
+@router.put("/field-meanings")
+async def put_field_meaning(body: dict) -> JSONResponse:
+    """Set a field's meaning by hand; it is kept even when the AI is asked again."""
+    column = str(body.get("column") or "").strip()[:200]
+    meaning = str(body.get("meaning") or "").strip()[:200]
+    if not column:
+        raise HTTPException(400, "column is required.")
+    row = await run_in_threadpool(field_meanings.set_user_meaning, column, meaning,
+                                  str(body.get("table") or ""), str(body.get("technical_name") or ""))
+    return JSONResponse({"status": "success", "data": {"column": column, "text": field_meanings.text(row)}})
+
+
 @router.get("/history/{profile_id}/prechecks")
-async def get_prechecks(profile_id: str, project_id: str = "") -> JSONResponse:
+async def get_prechecks(background: BackgroundTasks, profile_id: str, project_id: str = "") -> JSONResponse:
     """Latest pre-check run of a profile, or null when none was made."""
     project = _resolve_project(project_id)
-    return JSONResponse({"status": "success", "data": precheck_store.get_run(profile_id, project["project_id"])})
+    run = precheck_store.get_run(profile_id, project["project_id"])
+    _queue_meanings(background, run)
+    return JSONResponse({"status": "success", "data": run})
 
 
 def _run_or_404(profile_id: str, project_id: str) -> dict:
