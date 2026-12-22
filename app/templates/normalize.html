@@ -231,12 +231,15 @@ async function selectFile(id) {
   } catch (_) {}
 }
 
-function startProgress(job) {
+const SERVER_LOST = 'The server restarted while this was running (for example after a code change), so the work stopped. Please run it again.';
+
+// onLost(message): the server restarted mid-run, so no answer will come
+function startProgress(job, onLost) {
   const box = document.getElementById('progress'), started = performance.now();
   box.innerHTML = `<div class="progress-track" role="progressbar" aria-label="Normalize progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill"></div></div>
     <div class="progress-text muted"><span class="progress-message">Starting</span><span class="progress-numbers"></span></div>`;
   const el = n => box.querySelector('.progress-' + n);
-  let step = { done: 0, until: 0, seconds: 0, message: 'Starting' }, since = started, shown = 0, running = true;
+  let step = { done: 0, until: 0, seconds: 0, message: 'Starting' }, since = started, shown = 0, running = true, server = null;
   const clock = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
   function draw() {
     const part = step.seconds ? 1 - Math.exp(-2 * (performance.now() - since) / 1000 / step.seconds) : 0;
@@ -251,7 +254,9 @@ function startProgress(job) {
     while (running) {
       await new Promise(r => setTimeout(r, 700));
       try {
-        const p = (await (await fetch(`/eda/progress/${job}`)).json()).data;
+        const answer = await (await fetch(`/eda/progress/${job}`)).json(), p = answer.data;
+        if (server && answer.server && answer.server !== server && running) { running = false; onLost(SERVER_LOST); break; }
+        server = server || answer.server;
         if (p && running) {
           if (p.message !== step.message || p.done !== step.done) since = performance.now();
           step = p; draw();
@@ -269,7 +274,9 @@ async function runNormalize() {
   const btn = document.getElementById('run-btn');
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Normalizing…';
   const job = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const progress = startProgress(job);
+  const abort = new AbortController();
+  let lost = '';
+  const progress = startProgress(job, m => { lost = m; abort.abort(); });
   const keep = document.getElementById('opt-keep').value.split(',').map(s => s.trim()).filter(Boolean);
   try {
     const fd = new FormData();
@@ -279,7 +286,7 @@ async function runNormalize() {
     fd.append('drop_empty_columns', document.getElementById('opt-cols').checked);
     fd.append('keep_zero_columns', JSON.stringify(keep));
     fd.append('job', job);
-    const r = await fetch(`/eda/history/${encodeURIComponent(N.selected.profile_id)}/normalize`, { method: 'POST', body: fd });
+    const r = await fetch(`/eda/history/${encodeURIComponent(N.selected.profile_id)}/normalize`, { method: 'POST', body: fd, signal: abort.signal });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error((typeof data.detail === 'string' && data.detail) || data.message || `HTTP ${r.status}`);
     N.result = data.data;
@@ -287,7 +294,7 @@ async function runNormalize() {
     toast('Normalized file saved and profiled.', 'success');
     loadFiles();
   } catch (e) {
-    toast('Could not normalize: ' + e.message, 'error');
+    toast('Could not normalize: ' + (lost || e.message), 'error');
   } finally {
     progress.stop();
     btn.disabled = false; btn.textContent = 'Normalize';

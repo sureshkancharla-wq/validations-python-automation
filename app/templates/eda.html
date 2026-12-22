@@ -569,9 +569,11 @@ function stage(file) {
 const UPLOAD_SHARE = 0.05;
 const newJobId = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
 
-function postWithProgress(url, form, onUpload) {
+// ctl (optional) gets cancel(message), which stops waiting for the answer
+function postWithProgress(url, form, onUpload, ctl = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    ctl.cancel = message => { xhr.abort(); reject(new Error(message)); };
     xhr.open('POST', url);
     xhr.upload.onprogress = e => { if (e.lengthComputable) onUpload(e.loaded, e.total); };
     xhr.onerror = () => reject(new Error('The connection to the server was lost.'));
@@ -585,13 +587,16 @@ function postWithProgress(url, form, onUpload) {
   });
 }
 
-function startProgress(boxId, label, job, hasUpload) {
+const SERVER_LOST = 'The server restarted while this was running (for example after a code change), so the work stopped. Please run it again.';
+
+// onLost(message) is called when the server restarts mid-run: the job is gone and no answer will come
+function startProgress(boxId, label, job, hasUpload, onLost = null) {
   const box = document.getElementById(boxId), started = performance.now(), share = hasUpload ? UPLOAD_SHARE : 0;
   box.innerHTML = `<div class="progress-track" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill"></div></div>
     <div class="progress-text muted"><span class="progress-message"></span><span class="progress-numbers" style="white-space:nowrap"></span></div>`;
   const el = name => box.querySelector('.progress-' + name);
   let step = { done: 0, until: 0, seconds: 0, message: hasUpload ? 'Uploading' : 'Starting' };
-  let since = started, shown = 0, uploaded = !hasUpload, running = true;
+  let since = started, shown = 0, uploaded = !hasUpload, running = true, server = null;
   const clock = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
   const set = next => { if (next.message !== step.message || next.done !== step.done) since = performance.now(); step = next; draw(); };
   function draw() {
@@ -609,7 +614,9 @@ function startProgress(boxId, label, job, hasUpload) {
       await new Promise(r => setTimeout(r, 700));
       if (!uploaded || !running) continue;
       try {
-        const p = (await (await fetch(`/eda/progress/${job}`)).json()).data;
+        const answer = await (await fetch(`/eda/progress/${job}`)).json(), p = answer.data;
+        if (server && answer.server && answer.server !== server && running) { running = false; onLost?.(SERVER_LOST); break; }
+        server = server || answer.server;
         if (p && running) set({ ...p, done: share + (1 - share) * p.done, until: share + (1 - share) * p.until });
       } catch { /* the server can be too busy to answer; the bar keeps its last step */ }
     }
@@ -635,11 +642,11 @@ async function runProfile() {
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Profiling…';
   document.getElementById('run-status').textContent = '';
   const started = performance.now(), job = newJobId(), file = S.file;
-  const progress = startProgress('progress', 'Profiling progress', job, true);
+  const ctl = {}, progress = startProgress('progress', 'Profiling progress', job, true, m => ctl.cancel?.(m));
   try {
     const fd = new FormData();
     fd.append('file', file); fd.append('project_id', PROJECT_ID); fd.append('job', job);
-    const data = await postWithProgress('/eda/profile', fd, progress.upload);
+    const data = await postWithProgress('/eda/profile', fd, progress.upload, ctl);
     showProfile(data, file);
     document.getElementById('run-status').textContent = `Done in ${((performance.now() - started) / 1000).toFixed(1)}s — saved to history`;
     loadHistory();
@@ -1187,7 +1194,8 @@ async function runPrechecks() {
   if (rules && !material && allSheets.length && !sheets.length) { toast('Select at least one rule sheet.', 'error'); return; }
   const btn = document.getElementById('pc-run-btn'), id = S.historyId;
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Running…';
-  const job = newJobId(), progress = startProgress('pc-progress', 'Checks progress', job, !S.fileStored);
+  const ctl = {}, job = newJobId();
+  const progress = startProgress('pc-progress', 'Checks progress', job, !S.fileStored, m => ctl.cancel?.(m));
   try {
     const fd = new FormData();
     if (!S.fileStored) fd.append('file', S.profileFile);
@@ -1197,7 +1205,7 @@ async function runPrechecks() {
     fd.append('rule_status', document.getElementById('pc-rule-status').value);
     if (rules && sheets.length < allSheets.length) fd.append('rule_sheets', JSON.stringify(sheets));
     fd.append('job', job);
-    const data = await postWithProgress(pcUrl(''), fd, S.fileStored ? () => {} : progress.upload);
+    const data = await postWithProgress(pcUrl(''), fd, S.fileStored ? () => {} : progress.upload, ctl);
     if (id === S.historyId) { S.fileStored = true; setPrecheckRun(data.data); renderCustomDuplicateCheck(); }
     toast('Checks finished.', 'success');
   } catch (e) {

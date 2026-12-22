@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator
 
 _KEEP_SECONDS = 3600
+# Changes whenever the server process starts: a page that sees it change knows its running job was lost
+SERVER_ID = uuid.uuid4().hex[:12]
 
 _jobs: dict[str, dict[str, Any]] = {}
 _lock = threading.Lock()

@@ -86,8 +86,9 @@ async def profile_upload(
 
 @router.get("/progress/{job}")
 async def get_progress(job: str) -> JSONResponse:
-    """How far a running profile is; null before it starts and after it ends."""
-    return JSONResponse({"status": "success", "data": progress.get(job)})
+    """How far a running profile is; null before it starts and after it ends. `server` changes when the
+    server restarts, which ends every running job."""
+    return JSONResponse({"status": "success", "data": progress.get(job), "server": progress.SERVER_ID})
 
 
 async def _profile_upload(file: UploadFile, project_id: str) -> JSONResponse:
