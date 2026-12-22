@@ -19,6 +19,8 @@ from fastapi.responses import JSONResponse, Response
 
 from app.models.schemas import (
     ClarifyRequest,
+    FeedbackApplyRequest,
+    FeedbackPlanRequest,
     GenerateRulesRequest,
     GenerateSingleRuleRequest,
     ImportRulesRequest,
@@ -34,7 +36,7 @@ from app.services.rule_generation import (
     SYSTEM_PROMPT, Call, amount_text, clean_rule, condition_problem, limit, merge, number, plan_general_calls,
     plan_profile_calls, repair_message, switched_off_note,
 )
-from app.services import config_tables
+from app.services import config_tables, rule_feedback
 from app.services.rules_service import rules_service
 from app.utils.file_sample import SAMPLE_ROWS, read_sample, workbook_head
 from app.utils.rules_excel import build_rules_workbook
@@ -808,6 +810,113 @@ async def save_generated_rules(req: SaveGeneratedRequest) -> JSONResponse:
         {"status": "success", "data": created + updated, "count": len(created) + len(updated),
          "created": len(created), "updated": len(updated)}, status_code=201
     )
+
+
+# ── Bulk feedback from pasted text: strike off, update or create ─────────────
+_UPDATE_KEYS = ("condition", "rule_name", "expected_value", "description", "error_message")
+
+
+async def _ask_refs(message: str) -> dict[int, dict[str, Any]]:
+    return rule_feedback.by_ref(await _call_llm_for_rules(SYSTEM_PROMPT, message))
+
+
+@router.post("/feedback/plan")
+async def plan_feedback(req: FeedbackPlanRequest) -> JSONResponse:
+    """Read pasted text (one rule per line, ~~struck~~ parts) and propose what to do; nothing is saved yet."""
+    domain_info = SAP_DOMAINS.get(req.domain)
+    if not domain_info:
+        raise HTTPException(400, f"Unknown SAP domain: '{req.domain}'.")
+    project_id = _resolve_project(req.project_id)["project_id"]
+    lines = rule_feedback.parse(req.text)
+    if not lines:
+        raise HTTPException(400, "No rule lines found in the text.")
+    library = await run_in_threadpool(_library_rules, project_id, req.domain)
+    by_id = {r["rule_id"]: r for r in library}
+    actions = rule_feedback.plan(lines, library)
+    updates = [(a, by_id[a["rule_id"]]) for a in actions if a.get("needs_ai") and a["action"] == "update"]
+    creates = [a for a in actions if a.get("needs_ai") and a["action"] == "create"]
+    jobs = []
+    if updates:
+        jobs.append(_ask_refs(rule_feedback.update_message(updates)))
+    if creates:
+        request = _request_text(domain_info, "Rules described by the user, one per line.")
+        jobs.append(_ask_refs(rule_feedback.create_message(creates, request, req.data_profile)))
+    answers = await asyncio.gather(*jobs, return_exceptions=True)
+    answer_updates = answers.pop(0) if updates else {}
+    answer_creates = answers.pop(0) if creates else {}
+
+    def unavailable(answer: Any, items: list[dict[str, Any]]) -> bool:
+        if isinstance(answer, Exception):
+            detail = getattr(answer, "detail", str(answer))
+            for a in items:
+                a.update(action="skip", note=f"Needs the AI, which did not answer ({detail}). Try again.")
+            return True
+        return False
+
+    if not unavailable(answer_updates, [a for a, _ in updates]):
+        for act, saved in updates:
+            rule = clean_rule(answer_updates.get(act["line"]))
+            if not rule:
+                act.update(action="skip", note="The AI returned no change for this line.")
+                continue
+            act["after"] = {k: rule[k] for k in _UPDATE_KEYS if rule.get(k)}
+            act["note"] = condition_problem({"table_name": "", "field_name": "", **saved, **act["after"],
+                                             "sheet_name": saved.get("sheet_name") or ""}, [])
+    if not unavailable(answer_creates, creates):
+        for act in creates:
+            rule = clean_rule(answer_creates.get(act["line"]))
+            if not rule:
+                act.update(action="skip", note="The AI could not turn this line into a rule.")
+                continue
+            rule.pop("ref", None)
+            act.update(after=rule, field_name=rule["field_name"], note=condition_problem(rule, []))
+    for act in actions:
+        act.pop("needs_ai", None)
+        if act["action"] == "update" and act.get("after"):
+            saved = by_id[act["rule_id"]]
+            if all((act["after"].get(k) or "") == (saved.get(k) or "") for k in _UPDATE_KEYS if k in act["after"]):
+                act.update(action="none", note="The text asks for no change to the saved rule.")
+    counts = {k: sum(a["action"] == k for a in actions) for k in ("strike", "update", "create", "reactivate", "none", "skip")}
+    return JSONResponse({"status": "success", "data": actions, "counts": counts})
+
+
+@router.post("/feedback/apply")
+async def apply_feedback(req: FeedbackApplyRequest) -> JSONResponse:
+    """Carry out the confirmed actions of a feedback plan."""
+    project_id = _resolve_project(req.project_id)["project_id"]
+
+    def apply() -> dict[str, int]:
+        done = {"strike": 0, "reactivate": 0, "update": 0, "create": 0}
+        new: list[dict[str, Any]] = []
+        for act in req.actions:
+            kind = act.get("action")
+            if kind == "create" and isinstance(act.get("after"), dict):
+                rule = clean_rule(act["after"])
+                if rule:
+                    new.append({**{k: rule[k] for k in rule if k not in ("updates", "check_note", "ref")},
+                                "project_id": project_id, "domain": req.domain, "source": "llm_generated",
+                                "sub_topic": rule.get("sub_topic", "")})
+                continue
+            if kind not in ("strike", "reactivate", "update"):
+                continue
+            saved = rules_service.get_rule(str(act.get("rule_id") or ""))
+            if not saved or saved["project_id"] != project_id:
+                continue
+            if kind == "update":
+                change = {k: str(v) for k, v in (act.get("after") or {}).items() if k in _UPDATE_KEYS and v}
+                if not change:
+                    continue
+                rules_service.update_rule(saved["rule_id"], change)
+            else:
+                rules_service.update_rule(saved["rule_id"], {"is_active": kind == "reactivate"})
+            done[kind] += 1
+        if new:
+            number(new, req.domain, rules_service.list_rules(project_id=project_id, domain=req.domain))
+            done["create"] = len(rules_service.bulk_create_rules(new))
+        return done
+
+    done = await run_in_threadpool(apply)
+    return JSONResponse({"status": "success", "data": done})
 
 
 # ── Generate Validation Code (for client-side execution) ───────────────────
