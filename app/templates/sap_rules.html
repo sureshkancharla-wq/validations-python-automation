@@ -415,6 +415,15 @@
     .crt-num { width: 28px; color: var(--text-muted); font-size: .7rem; text-align: center; }
     .crt-name { font-weight: 600; color: var(--text); max-width: 200px; }
     .crt-field, .crt-tbl { font-family: 'Cascadia Code','Consolas',monospace; font-size: .72rem; color: var(--sap-blue); }
+    .chat-rules-tbl .crt-act {
+      position: sticky; right: 0; z-index: 1;
+      background: #fff; box-shadow: -6px 0 6px -6px rgba(15,23,42,.25);
+      max-width: none; overflow: visible; text-align: right;
+    }
+    .chat-rules-tbl thead th.crt-act { z-index: 2; background: #f1f5f9; }
+    .chat-rule-row:hover .crt-act { background: #f8fafc; }
+    .chat-rule-row.saved .crt-act { background: var(--success-pale); }
+    .save-rule-btn.mini { white-space: nowrap; margin-left: auto; }
     .save-rule-btn.mini {
       padding: .15rem .45rem;
       font-size: .65rem;
@@ -579,7 +588,18 @@
     .fb-act { display: inline-block; font-size: .64rem; font-weight: 700; padding: .1rem .4rem; border-radius: 3px; white-space: nowrap; }
     .fb-strike { background: #fbe8eb; color: #b00020; } .fb-update { background: #e8f1fb; color: #0854a0; }
     .fb-create { background: #e6f4ec; color: #107e3e; } .fb-reactivate { background: #fff4e0; color: #a35c00; }
-    .fb-none, .fb-skip { background: #eef2f7; color: #556b82; }
+    .fb-none, .fb-skip, .fb-heading { background: #eef2f7; color: #556b82; }
+    .fb-table tr.fb-row-heading td { background: var(--bg); font-weight: 700; }
+    .hist-day { font-size: .78rem; font-weight: 700; color: var(--text-muted); margin: .9rem 0 .35rem; border-bottom: 1px solid var(--border); padding-bottom: .2rem; }
+    .hist-row { display: grid; grid-template-columns: 4.2rem 1fr auto; gap: .6rem; align-items: start; padding: .45rem .2rem; border-bottom: 1px solid var(--border-light); font-size: .78rem; }
+    .hist-row.undone { opacity: .55; }
+    .hist-row.undone .hist-label { text-decoration: line-through; }
+    .hist-time { font-family: monospace; color: var(--text-muted); }
+    .hist-counts { font-size: .7rem; color: var(--text-muted); }
+    .hist-actions { display: flex; gap: .3rem; white-space: nowrap; }
+    .hist-actions button { font-size: .7rem; padding: .22rem .5rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); cursor: pointer; }
+    .hist-actions button:hover { border-color: var(--sap-blue); color: var(--sap-blue); }
+    .hist-rules { font-size: .7rem; margin-top: .25rem; color: var(--text-muted); }
     .fb-cond { font-family: monospace; font-size: .68rem; overflow-wrap: anywhere; }
     .fb-note { color: var(--danger); font-size: .68rem; }
     #send-btn {
@@ -1284,6 +1304,25 @@
   </div>
 </div>
 
+<!-- Change history -->
+<div class="modal-backdrop hidden" id="history-modal">
+  <div class="modal-box" style="max-width:820px;width:94vw">
+    <div class="modal-header">
+      <h3>Library history</h3>
+      <label style="margin-left:auto;font-size:.74rem;display:flex;align-items:center;gap:.3rem">
+        <input type="checkbox" id="history-domain-only" checked onchange="loadHistory()"> Only this domain
+      </label>
+      <button class="modal-close" onclick="document.getElementById('history-modal').classList.add('hidden')" aria-label="Close">&#10005;</button>
+    </div>
+    <div class="modal-body" style="max-height:68vh;overflow:auto">
+      <p class="muted" style="font-size:.76rem;margin:0 0 .6rem">Every change is kept with how the rules were before it.
+        <b>Undo</b> takes back one change. <b>Restore to before this</b> puts the library back to how it was at that moment,
+        undoing that change and everything after it. Undoing is recorded too, so it can be undone again.</p>
+      <div id="history-list"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Delete All Confirm Modal -->
 <div class="modal-backdrop hidden" id="delete-all-modal">
   <div class="modal-box" style="max-width:420px">
@@ -1447,6 +1486,10 @@
     </div>
     <div class="nav-spacer"></div>
     <div class="nav-actions">
+      <button class="nav-btn" onclick="openHistory()" title="Changes to the library by date: undo a change or restore the library to before it">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>
+        History
+      </button>
       <button class="nav-btn" onclick="openExportModal()" title="Export rules to Excel">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         Export Excel
@@ -1984,6 +2027,29 @@ function addUserMessage(text) {
   scrollChatBottom();
 }
 
+// Generated rule sets shown in the chat, so each row and "Save All" read the same rules.
+const genSets = {};
+let genSeq = 0;
+
+function markRuleSaved(row, updated) {
+  if (!row) return;
+  row.classList.add('saved');
+  const b = row.querySelector('.save-rule-btn');
+  if (b) { b.disabled = true; b.classList.add('saved'); b.textContent = updated ? '✓ Updated' : '✓ Added'; }
+}
+
+function refreshSaveAll(setId) {
+  const btn = document.getElementById(`save-all-${setId}`);
+  if (!btn) return;
+  const left = document.querySelectorAll(`.chat-rule-row[data-set="${setId}"]:not(.saved)`).length;
+  if (left) { btn.lastChild.textContent = ` Save All to Library (${left})`; return; }
+  btn.disabled = true;
+  btn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg> All Saved`;
+  btn.style.background = 'var(--success-pale)';
+  btn.style.color = 'var(--success)';
+  btn.style.borderColor = 'var(--success)';
+}
+
 function addAIMessage(htmlText, rules = []) {
   const feed = document.getElementById('messages-feed');
   const div = document.createElement('div');
@@ -1992,19 +2058,21 @@ function addAIMessage(htmlText, rules = []) {
   let rulesHtml = '';
   if (rules && rules.length > 0) {
     const showSheet = rules.some(r => r.sheet_name);
-    const tableRows = rules.map((r, i) => buildInlineRuleTableRow(r, i, showSheet)).join('');
-    const saveAllId = `save-all-${Date.now()}`;
+    const setId = `gen-${Date.now()}-${++genSeq}`;
+    genSets[setId] = rules;
+    const tableRows = rules.map((r, i) => buildInlineRuleTableRow(r, i, showSheet, setId)).join('');
+    const saveAllId = `save-all-${setId}`;
     rulesHtml = `
       <div class="chat-rules-tbl-wrap">
         <table class="chat-rules-tbl">
           <thead><tr>
             <th>#</th>${showSheet ? '<th>Sheet</th>' : ''}<th>Rule Name</th><th>Field</th><th>Table</th>
-            <th>Type</th><th>Severity</th><th></th>
+            <th>Type</th><th>Severity</th><th class="crt-act">Library</th>
           </tr></thead>
           <tbody>${tableRows}</tbody>
         </table>
       </div>
-      <button class="save-all-btn" id="${saveAllId}" onclick="saveAllRules(this, ${JSON.stringify(rules).replace(/"/g,'&quot;')})">
+      <button class="save-all-btn" id="${saveAllId}" onclick="saveAllRules(this, '${setId}')">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
         Save All to Library (${rules.length})
       </button>`;
@@ -2025,9 +2093,9 @@ function addAIMessage(htmlText, rules = []) {
   return div;
 }
 
-function buildInlineRuleTableRow(rule, idx, showSheet = false) {
+function buildInlineRuleTableRow(rule, idx, showSheet = false, setId = '') {
   const sev = (rule.severity || 'medium').toLowerCase();
-  const uid = `rule-card-${Date.now()}-${idx}`;
+  const uid = `rule-card-${setId || Date.now()}-${idx}`;
   const tipParts = [];
   if (rule.description)    tipParts.push(rule.description);
   if (rule.condition)      tipParts.push('Condition: ' + rule.condition);
@@ -2035,7 +2103,7 @@ function buildInlineRuleTableRow(rule, idx, showSheet = false) {
   const tip = escHtml(tipParts.join('\n'));
 
   return `
-    <tr class="chat-rule-row" id="${uid}" title="${tip}">
+    <tr class="chat-rule-row" id="${uid}" data-set="${setId}" data-idx="${idx}" title="${tip}">
       <td class="crt-num">${idx + 1}</td>
       ${showSheet ? `<td class="crt-sheet">${escHtml(rule.sheet_name || '—')}</td>` : ''}
       <td class="crt-name">${escHtml(rule.rule_name || rule.name || 'Unnamed')}
@@ -2046,10 +2114,11 @@ function buildInlineRuleTableRow(rule, idx, showSheet = false) {
       <td class="crt-tbl">${escHtml(rule.table_name || '-')}</td>
       <td><span class="badge badge-type" style="font-size:.6rem;padding:.1rem .35rem">${escHtml(rule.rule_type || 'custom')}</span></td>
       <td><span class="badge badge-${sev}" style="font-size:.6rem;padding:.1rem .35rem">${sev}</span></td>
-      <td>
+      <td class="crt-act">
         <button class="save-rule-btn mini" id="btn-${uid}"
-          onclick="event.stopPropagation();saveSingleRule(this, '${uid}', ${JSON.stringify(rule).replace(/"/g,'&quot;')})">
-          ${rule.updates ? '&#8635; Update' : '+ Add'}
+          title="${rule.updates ? 'Replace the saved rule with this version' : 'Save this rule to the Rules Library'}"
+          onclick="event.stopPropagation();saveSingleRule(this, '${uid}')">
+          ${rule.updates ? '&#8635; Update in library' : '+ Add to library'}
         </button>
       </td>
     </tr>`;
@@ -2061,6 +2130,68 @@ function showTyping() {
 }
 function hideTyping() {
   document.getElementById('typing-indicator').classList.add('hidden');
+}
+
+// ── Library history: undo a change or restore to before it ─────────────────
+const HIST_KIND = { create: 'added', update: 'edited', strike: 'struck off', reactivate: 'switched on', delete: 'deleted' };
+
+function openHistory() {
+  document.getElementById('history-modal').classList.remove('hidden');
+  loadHistory();
+}
+
+async function loadHistory() {
+  const list = document.getElementById('history-list');
+  list.innerHTML = '<p class="muted">Loading…</p>';
+  const domain = document.getElementById('history-domain-only').checked && state.activeDomain ? state.activeDomain : '';
+  try {
+    const res = await api('GET', `/rules/history?${pq()}&domain=${encodeURIComponent(domain)}`);
+    renderHistory(res.data || []);
+  } catch (e) {
+    list.innerHTML = `<p class="muted">Could not load the history: ${escHtml(e.message)}</p>`;
+  }
+}
+
+function renderHistory(batches) {
+  const list = document.getElementById('history-list');
+  if (!batches.length) { list.innerHTML = '<p class="muted">No changes recorded yet. Changes made from now on appear here.</p>'; return; }
+  let day = '', html = '';
+  for (const b of batches) {
+    const at = new Date(b.created_at);
+    const d = at.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    if (d !== day) { day = d; html += `<div class="hist-day">${escHtml(d)}</div>`; }
+    const counts = Object.entries(b.counts).map(([k, n]) => `${n} ${HIST_KIND[k] || k}`).join(' · ');
+    const names = b.rules.slice(0, 12).map(r => `${r.error_number ? escHtml(r.error_number) + ' ' : ''}${escHtml(r.rule_name || '')} <em>(${HIST_KIND[r.kind] || r.kind})</em>`).join('; ');
+    html += `<div class="hist-row ${b.reverted ? 'undone' : ''}">
+      <span class="hist-time">${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+      <div><div class="hist-label"><b>${escHtml(b.label)}</b></div>
+        <div class="hist-counts">${escHtml(counts)}${b.reverted ? ' · undone' : b.partly_reverted ? ' · partly undone' : ''}</div>
+        <details class="hist-rules"><summary>${b.changes} rule${b.changes !== 1 ? 's' : ''}</summary>${names}${b.rules.length > 12 ? ' …' : ''}</details></div>
+      <div class="hist-actions">${b.reverted ? '' : `
+        <button onclick="undoHistory('${b.batch_id}', 'undo', ${JSON.stringify(b.label).replace(/"/g, '&quot;')})" title="Take back only this change">Undo</button>
+        <button onclick="undoHistory('${b.batch_id}', 'restore', ${JSON.stringify(b.label).replace(/"/g, '&quot;')}, '${b.created_at}')" title="Undo this change and every change after it">Restore to before this</button>`}
+      </div></div>`;
+  }
+  list.innerHTML = html;
+}
+
+async function undoHistory(batchId, how, label, at) {
+  const domainOnly = document.getElementById('history-domain-only').checked && state.activeDomain;
+  const question = how === 'undo'
+    ? `Undo “${label}”? Rules it added are removed and the rules it changed get their earlier values back.`
+    : `Restore the library to how it was before ${new Date(at).toLocaleString()}? This undoes “${label}” and every later change${domainOnly ? ' in this domain' : ''}.`;
+  if (!confirm(question)) return;
+  try {
+    const q = `${pq()}${how === 'restore' && domainOnly ? '&domain=' + encodeURIComponent(state.activeDomain) : ''}`;
+    const res = await api('POST', `/rules/history/${encodeURIComponent(batchId)}/${how}?${q}`);
+    const d = res.data;
+    showToast(`Undone: ${d.removed} removed, ${d.restored} restored, ${d.brought_back} brought back.`, 'success');
+    await loadLibraryRules();
+    await refreshSidebarCount();
+    await loadHistory();
+  } catch (e) {
+    showToast(e.message, 'error');
+  }
 }
 
 // ── Feedback mode: pasted rule names with strikethrough ────────────────────
@@ -2142,7 +2273,7 @@ async function handleFeedback() {
   }
 }
 
-const FB_LABEL = { strike: 'Strike off', update: 'Update', create: 'Create', reactivate: 'Switch on', none: 'No change', skip: 'Skipped' };
+const FB_LABEL = { strike: 'Strike off', update: 'Update', create: 'Create', reactivate: 'Switch on', none: 'No change', skip: 'Skipped', heading: 'Field heading' };
 const feedbackPlans = {};
 
 function renderFeedbackPlan(actions, counts) {
@@ -2151,7 +2282,7 @@ function renderFeedbackPlan(actions, counts) {
   const doable = a => ['strike', 'update', 'create', 'reactivate'].includes(a.action);
   const line = a => escHtml(a.raw).replace(/~~([\s\S]*?)~~/g, '<s>$1</s>');
   const change = a => {
-    if (a.action === 'update' && a.after) {
+    if ((a.action === 'update' || a.action === 'reactivate') && a.after) {
       const before = a.before?.condition || '', after = a.after.condition || before;
       return `${before !== after ? `<div class="fb-cond"><s>${escHtml(before)}</s></div><div class="fb-cond">${escHtml(after)}</div>` : ''}`
         + (a.after.rule_name && a.after.rule_name !== a.rule_name ? `<div>Name: ${escHtml(a.after.rule_name)}</div>` : '');
@@ -2160,11 +2291,11 @@ function renderFeedbackPlan(actions, counts) {
     if (a.before) return `<div class="fb-cond">${escHtml(a.before.condition)}</div>`;
     return '';
   };
-  const rows = actions.map((a, i) => `<tr>
+  const rows = actions.map((a, i) => `<tr class="fb-row-${a.action}">
       <td>${doable(a) ? `<input type="checkbox" checked data-fb="${id}" data-i="${i}" aria-label="Apply line ${a.line}">` : ''}</td>
       <td class="fb-text">${line(a)}</td>
       <td><span class="fb-act fb-${a.action}">${FB_LABEL[a.action]}</span></td>
-      <td>${a.rule_id ? `<b>${escHtml(a.error_number || '')}</b> ${escHtml(a.rule_name)}` : (a.action === 'create' ? '<em>new</em>' : '—')}</td>
+      <td>${a.rule_id ? `<b>${escHtml(a.error_number || '')}</b> ${escHtml(a.rule_name)}` : (a.action === 'create' ? `<em>new</em>${a.field ? ` · ${escHtml(a.field)}` : ''}` : (a.field ? `<span class="muted">${escHtml(a.field)}</span>` : '—'))}</td>
       <td>${change(a)}${a.note ? `<div class="fb-note">${escHtml(a.note)}</div>` : ''}</td>
     </tr>`).join('');
   const summary = Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${n} ${FB_LABEL[k].toLowerCase()}`).join(', ');
@@ -2439,8 +2570,11 @@ function disableClarifyForm(container) {
 }
 
 // ── Save rules from chat ───────────────────────────────────────────────────
-async function saveSingleRule(btn, cardId, rule) {
+async function saveSingleRule(btn, cardId) {
   if (btn.classList.contains('saved') || btn.disabled) return;
+  const row = document.getElementById(cardId);
+  const setId = row.dataset.set;
+  const rule = genSets[setId][+row.dataset.idx];
   btn.disabled = true;
   try {
     await api('POST', '/rules/save-generated', {
@@ -2449,10 +2583,8 @@ async function saveSingleRule(btn, cardId, rule) {
       sub_topic: document.getElementById('subtopic-select').value,
       rules: [rule],
     });
-    btn.classList.add('saved');
-    btn.textContent = rule.updates ? '✓ Updated' : '✓ Saved';
-    const row = document.getElementById(cardId);
-    if (row) row.classList.add('saved');
+    markRuleSaved(row, !!rule.updates);
+    refreshSaveAll(setId);
     await loadLibraryRules();
     await refreshSidebarCount();
     showToast(rule.updates ? 'Saved rule updated.' : 'Rule added to library.', 'success');
@@ -2462,8 +2594,13 @@ async function saveSingleRule(btn, cardId, rule) {
   }
 }
 
-async function saveAllRules(btn, rules) {
+async function saveAllRules(btn, setId) {
   if (btn.disabled) return;
+  // Rules already added one by one are left out, so nothing is saved twice.
+  const rows = [...document.querySelectorAll(`.chat-rule-row[data-set="${setId}"]:not(.saved)`)];
+  const rules = rows.map(r => genSets[setId][+r.dataset.idx]);
+  if (!rules.length) { refreshSaveAll(setId); return; }
+  const label = btn.innerHTML;
   btn.disabled = true;
   btn.textContent = 'Saving…';
   try {
@@ -2473,16 +2610,14 @@ async function saveAllRules(btn, rules) {
       sub_topic: document.getElementById('subtopic-select').value,
       rules,
     });
-    btn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg> All Saved`;
-    btn.style.background = 'var(--success-pale)';
-    btn.style.color = 'var(--success)';
-    btn.style.borderColor = 'var(--success)';
+    rows.forEach((r, i) => markRuleSaved(r, !!rules[i].updates));
+    refreshSaveAll(setId);
     await loadLibraryRules();
     await refreshSidebarCount();
     showToast(`${res.created ?? res.count} rules added${res.updated ? `, ${res.updated} saved rules updated` : ''}.`, 'success');
   } catch (e) {
     btn.disabled = false;
-    btn.textContent = 'Save All to Library';
+    btn.innerHTML = label;
     showToast('Failed to save: ' + e.message, 'error');
   }
 }

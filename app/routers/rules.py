@@ -36,7 +36,7 @@ from app.services.rule_generation import (
     SYSTEM_PROMPT, Call, amount_text, clean_rule, condition_problem, limit, merge, number, plan_general_calls,
     plan_profile_calls, repair_message, switched_off_note,
 )
-from app.services import config_tables, rule_feedback
+from app.services import config_tables, rule_feedback, rule_history
 from app.services.rules_service import rules_service
 from app.utils.file_sample import SAMPLE_ROWS, read_sample, workbook_head
 from app.utils.rules_excel import build_rules_workbook
@@ -542,17 +542,48 @@ async def import_rules(project_id: str, req: ImportRulesRequest) -> JSONResponse
     source = _resolve_project(req.source_project_id)
     if source["project_id"] == target["project_id"]:
         raise HTTPException(400, "Source and target project must be different.")
-    result = rules_service.import_rules(
-        source["project_id"], target["project_id"],
-        domains=req.domains or None, rule_ids=req.rule_ids or None,
-        skip_duplicates=req.skip_duplicates,
-    )
+    with rule_history.batch(f"Imported from {source['name']}"):
+        result = rules_service.import_rules(
+            source["project_id"], target["project_id"],
+            domains=req.domains or None, rule_ids=req.rule_ids or None,
+            skip_duplicates=req.skip_duplicates,
+        )
     return JSONResponse({
         "status": "success",
         "message": f"Imported {result['imported']} rules from '{source['name']}'"
                    + (f" ({result['skipped']} duplicates skipped)." if result["skipped"] else "."),
         **result,
     })
+
+
+# ── Change history: undo a change, or restore the library to before it ─────────
+@router.get("/history")
+async def rule_history_list(project_id: str | None = None, domain: str = "") -> JSONResponse:
+    pid = _resolve_project(project_id)["project_id"]
+    return JSONResponse({"status": "success", "data": await run_in_threadpool(rule_history.batches, pid, domain)})
+
+
+@router.post("/history/{batch_id}/undo")
+async def rule_history_undo(batch_id: str, project_id: str | None = None) -> JSONResponse:
+    pid = _resolve_project(project_id)["project_id"]
+    try:
+        done = await run_in_threadpool(rule_history.undo_batch, pid, batch_id)
+    except rule_history.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse({"status": "success", "data": done})
+
+
+@router.post("/history/{batch_id}/restore")
+async def rule_history_restore(batch_id: str, project_id: str | None = None, domain: str = "") -> JSONResponse:
+    """The library (of the domain, when given) as it was before this change: undoes it and everything after it."""
+    pid = _resolve_project(project_id)["project_id"]
+    try:
+        done = await run_in_threadpool(rule_history.restore_before, pid, batch_id, domain)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse({"status": "success", "data": done})
 
 
 # ── Excel export ────────────────────────────────────────────────────────────────────
@@ -790,22 +821,23 @@ async def generate_rules(req: GenerateRulesRequest) -> JSONResponse:
 async def save_generated_rules(req: SaveGeneratedRequest) -> JSONResponse:
     """Persist a batch of LLM-generated rules to the project library."""
     project_id = _resolve_project(req.project_id)["project_id"]
-    new, updated = [], []
-    for rule in req.rules:
-        rule.pop("check_note", None)
-        change = rule.pop("updates", None)
-        target = rules_service.get_rule(change["rule_id"]) if isinstance(change, dict) and change.get("rule_id") else None
-        if target and target["project_id"] == project_id:
-            # an add-on to a saved rule: new values, same rule (number, severity and on/off state are kept)
-            fields = {k: rule[k] for k in ("condition", "expected_value", "description", "error_message") if rule.get(k)}
-            updated.append(rules_service.update_rule(target["rule_id"], fields))
-            continue
-        rule["project_id"] = project_id
-        rule["domain"] = req.domain
-        rule["sub_topic"] = req.sub_topic or rule.get("sub_topic", "")
-        rule["source"] = "llm_generated"
-        new.append(rule)
-    created = rules_service.bulk_create_rules(new)
+    with rule_history.batch(f"Saved {len(req.rules)} AI rule{'s' if len(req.rules) != 1 else ''}"):
+        new, updated = [], []
+        for rule in req.rules:
+            rule.pop("check_note", None)
+            change = rule.pop("updates", None)
+            target = rules_service.get_rule(change["rule_id"]) if isinstance(change, dict) and change.get("rule_id") else None
+            if target and target["project_id"] == project_id:
+                # an add-on to a saved rule: new values, same rule (number, severity and on/off state are kept)
+                fields = {k: rule[k] for k in ("condition", "expected_value", "description", "error_message") if rule.get(k)}
+                updated.append(rules_service.update_rule(target["rule_id"], fields))
+                continue
+            rule["project_id"] = project_id
+            rule["domain"] = req.domain
+            rule["sub_topic"] = req.sub_topic or rule.get("sub_topic", "")
+            rule["source"] = "llm_generated"
+            new.append(rule)
+        created = rules_service.bulk_create_rules(new)
     return JSONResponse(
         {"status": "success", "data": created + updated, "count": len(created) + len(updated),
          "created": len(created), "updated": len(updated)}, status_code=201
@@ -816,13 +848,9 @@ async def save_generated_rules(req: SaveGeneratedRequest) -> JSONResponse:
 _UPDATE_KEYS = ("condition", "rule_name", "expected_value", "description", "error_message")
 
 
-async def _ask_refs(message: str) -> dict[int, dict[str, Any]]:
-    return rule_feedback.by_ref(await _call_llm_for_rules(SYSTEM_PROMPT, message))
-
-
 @router.post("/feedback/plan")
 async def plan_feedback(req: FeedbackPlanRequest) -> JSONResponse:
-    """Read pasted text (one rule per line, ~~struck~~ parts) and propose what to do; nothing is saved yet."""
+    """Read pasted text (one rule per line, field headings, ~~struck~~ parts) and propose what to do; nothing is saved."""
     domain_info = SAP_DOMAINS.get(req.domain)
     if not domain_info:
         raise HTTPException(400, f"Unknown SAP domain: '{req.domain}'.")
@@ -831,52 +859,10 @@ async def plan_feedback(req: FeedbackPlanRequest) -> JSONResponse:
     if not lines:
         raise HTTPException(400, "No rule lines found in the text.")
     library = await run_in_threadpool(_library_rules, project_id, req.domain)
-    by_id = {r["rule_id"]: r for r in library}
-    actions = rule_feedback.plan(lines, library)
-    updates = [(a, by_id[a["rule_id"]]) for a in actions if a.get("needs_ai") and a["action"] == "update"]
-    creates = [a for a in actions if a.get("needs_ai") and a["action"] == "create"]
-    jobs = []
-    if updates:
-        jobs.append(_ask_refs(rule_feedback.update_message(updates)))
-    if creates:
-        request = _request_text(domain_info, "Rules described by the user, one per line.")
-        jobs.append(_ask_refs(rule_feedback.create_message(creates, request, req.data_profile)))
-    answers = await asyncio.gather(*jobs, return_exceptions=True)
-    answer_updates = answers.pop(0) if updates else {}
-    answer_creates = answers.pop(0) if creates else {}
-
-    def unavailable(answer: Any, items: list[dict[str, Any]]) -> bool:
-        if isinstance(answer, Exception):
-            detail = getattr(answer, "detail", str(answer))
-            for a in items:
-                a.update(action="skip", note=f"Needs the AI, which did not answer ({detail}). Try again.")
-            return True
-        return False
-
-    if not unavailable(answer_updates, [a for a, _ in updates]):
-        for act, saved in updates:
-            rule = clean_rule(answer_updates.get(act["line"]))
-            if not rule:
-                act.update(action="skip", note="The AI returned no change for this line.")
-                continue
-            act["after"] = {k: rule[k] for k in _UPDATE_KEYS if rule.get(k)}
-            act["note"] = condition_problem({"table_name": "", "field_name": "", **saved, **act["after"],
-                                             "sheet_name": saved.get("sheet_name") or ""}, [])
-    if not unavailable(answer_creates, creates):
-        for act in creates:
-            rule = clean_rule(answer_creates.get(act["line"]))
-            if not rule:
-                act.update(action="skip", note="The AI could not turn this line into a rule.")
-                continue
-            rule.pop("ref", None)
-            act.update(after=rule, field_name=rule["field_name"], note=condition_problem(rule, []))
-    for act in actions:
-        act.pop("needs_ai", None)
-        if act["action"] == "update" and act.get("after"):
-            saved = by_id[act["rule_id"]]
-            if all((act["after"].get(k) or "") == (saved.get(k) or "") for k in _UPDATE_KEYS if k in act["after"]):
-                act.update(action="none", note="The text asks for no change to the saved rule.")
-    counts = {k: sum(a["action"] == k for a in actions) for k in ("strike", "update", "create", "reactivate", "none", "skip")}
+    request = _request_text(domain_info, "Feedback on the saved rules, one line per check.")
+    actions = await rule_feedback.complete(lines, library, _call_llm_for_rules, request, req.data_profile)
+    kinds = ("strike", "update", "create", "reactivate", "none", "skip", "heading")
+    counts = {k: sum(a["action"] == k for a in actions) for k in kinds}
     return JSONResponse({"status": "success", "data": actions, "counts": counts})
 
 
@@ -886,37 +872,45 @@ async def apply_feedback(req: FeedbackApplyRequest) -> JSONResponse:
     project_id = _resolve_project(req.project_id)["project_id"]
 
     def apply() -> dict[str, int]:
-        done = {"strike": 0, "reactivate": 0, "update": 0, "create": 0}
-        new: list[dict[str, Any]] = []
-        for act in req.actions:
-            kind = act.get("action")
-            if kind == "create" and isinstance(act.get("after"), dict):
-                rule = clean_rule(act["after"])
-                if rule:
-                    new.append({**{k: rule[k] for k in rule if k not in ("updates", "check_note", "ref")},
-                                "project_id": project_id, "domain": req.domain, "source": "llm_generated",
-                                "sub_topic": rule.get("sub_topic", "")})
-                continue
-            if kind not in ("strike", "reactivate", "update"):
-                continue
-            saved = rules_service.get_rule(str(act.get("rule_id") or ""))
-            if not saved or saved["project_id"] != project_id:
-                continue
-            if kind == "update":
-                change = {k: str(v) for k, v in (act.get("after") or {}).items() if k in _UPDATE_KEYS and v}
-                if not change:
-                    continue
-                rules_service.update_rule(saved["rule_id"], change)
-            else:
-                rules_service.update_rule(saved["rule_id"], {"is_active": kind == "reactivate"})
-            done[kind] += 1
-        if new:
-            number(new, req.domain, rules_service.list_rules(project_id=project_id, domain=req.domain))
-            done["create"] = len(rules_service.bulk_create_rules(new))
-        return done
+        with rule_history.batch(f"Feedback applied ({len(req.actions)} line{'s' if len(req.actions) != 1 else ''})"):
+            return _apply_feedback(req, project_id)
 
     done = await run_in_threadpool(apply)
     return JSONResponse({"status": "success", "data": done})
+
+
+def _apply_feedback(req: FeedbackApplyRequest, project_id: str) -> dict[str, int]:
+    """Carry out the confirmed actions; one history batch is open around this."""
+    done = {"strike": 0, "reactivate": 0, "update": 0, "create": 0}
+    new: list[dict[str, Any]] = []
+    for act in req.actions:
+        kind = act.get("action")
+        if kind == "create" and isinstance(act.get("after"), dict):
+            rule = clean_rule(act["after"])
+            if rule:
+                new.append({**{k: rule[k] for k in rule if k not in ("updates", "check_note", "ref")},
+                            "project_id": project_id, "domain": req.domain, "source": "llm_generated",
+                            "sub_topic": rule.get("sub_topic", "")})
+            continue
+        if kind not in ("strike", "reactivate", "update"):
+            continue
+        saved = rules_service.get_rule(str(act.get("rule_id") or ""))
+        if not saved or saved["project_id"] != project_id:
+            continue
+        change = {k: str(v) for k, v in (act.get("after") or {}).items() if k in _UPDATE_KEYS and v}
+        if kind == "update":
+            if not change:
+                continue
+            rules_service.update_rule(saved["rule_id"], change)
+        elif kind == "reactivate":
+            rules_service.update_rule(saved["rule_id"], {**change, "is_active": True})
+        else:
+            rules_service.update_rule(saved["rule_id"], {"is_active": False})
+        done[kind] += 1
+    if new:
+        number(new, req.domain, rules_service.list_rules(project_id=project_id, domain=req.domain))
+        done["create"] = len(rules_service.bulk_create_rules(new))
+    return done
 
 
 # ── Generate Validation Code (for client-side execution) ───────────────────
@@ -1473,7 +1467,8 @@ async def seed_vendor_master_rules(project_id: str | None = None) -> JSONRespons
             })
     if not to_create:
         return JSONResponse({"status": "success", "message": "All 52 vendor master rules already exist.", "created": 0})
-    created = rules_service.bulk_create_rules(to_create)
+    with rule_history.batch("Added the standard vendor master rules"):
+        created = rules_service.bulk_create_rules(to_create)
     return JSONResponse(
         {"status": "success", "message": f"Seeded {len(created)} vendor master rules.", "created": len(created)},
         status_code=201,

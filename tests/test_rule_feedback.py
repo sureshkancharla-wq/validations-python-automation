@@ -1,5 +1,6 @@
 """Bulk feedback from pasted text: full strike → strike off, partial strike → update, unknown line → create."""
 
+import re
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -46,11 +47,11 @@ class PlanTests(unittest.TestCase):
     def test_actions_for_each_kind_of_line(self) -> None:
         plan = {a["line"]: a for a in f.plan(f.parse(_TEXT), _LIBRARY)}
         self.assertEqual({n: a["action"] for n, a in plan.items()},
-                         {1: "strike", 2: "update", 3: "reactivate", 4: "update", 5: "create", 6: "skip"})
+                         {1: "strike", 2: "update", 3: "reactivate", 4: "update", 5: "create", 6: "strike"})
         self.assertEqual(plan[2]["after"]["condition"], "MTART IN ('HALB', 'FERT')")   # done without the AI
         self.assertEqual(plan[2]["after"]["expected_value"], "HALB, FERT")
         self.assertFalse(plan[2]["needs_ai"])
-        self.assertTrue(plan[4]["needs_ai"] and plan[5]["needs_ai"])
+        self.assertEqual([plan[n]["needs_ai"] for n in (4, 5, 6)], ["update", "resolve", "resolve"])
 
     def test_unchanged_lines_and_already_struck_rules(self) -> None:
         plan = f.plan(f.parse("MM-004 Base unit of measure is filled\n~~Gross weight must not be negative~~"), _LIBRARY)
@@ -79,15 +80,19 @@ class EndpointTests(unittest.TestCase):
         async def llm(_, message):
             if "marked up saved validation rules" in message:
                 return [{"ref": 4, "rule_name": "Base unit of measure is filled", "field_name": "MEINS", "condition": "NOT NULL"}]
-            return [{"ref": "5", "rule_name": "Net weight not above gross", "field_name": "NTGEW", "condition": "NTGEW <= BRGEW",
-                     "severity": "high"}]
+            self.assertIn("THE USER'S LINES", message)
+            return [{"ref": 5, "match": None, "rule": {"rule_name": "Net weight not above gross", "field_name": "NTGEW",
+                                                      "condition": "NTGEW <= BRGEW", "severity": "high"}},
+                    {"ref": 6, "match": None, "rule": None}]
         with patch("app.routers.rules._call_llm_for_rules", AsyncMock(side_effect=llm)) as mock:
             body = self.client.post("/rules/feedback/plan", json={"domain": "material_master", "text": _TEXT}).json()
         self.assertEqual(mock.await_count, 2)
         actions = {a["line"]: a for a in body["data"]}
         self.assertEqual(actions[4]["action"], "none")            # the AI found nothing to change
         self.assertEqual(actions[5]["after"]["condition"], "NTGEW <= BRGEW")
-        self.assertEqual(body["counts"], {"strike": 1, "update": 1, "create": 1, "reactivate": 1, "none": 1, "skip": 1})
+        self.assertEqual(actions[6]["action"], "skip")            # struck, but no saved rule checks it
+        self.assertEqual(body["counts"], {"strike": 1, "update": 1, "create": 1, "reactivate": 1, "none": 1, "skip": 1,
+                                          "heading": 0})
 
     def test_plan_without_the_ai_still_strikes_and_updates_lists(self) -> None:
         with patch("app.routers.rules._call_llm_for_rules", AsyncMock(side_effect=Exception("down"))):
@@ -112,6 +117,69 @@ class EndpointTests(unittest.TestCase):
                                  ("b", {"condition": "MTART IN ('HALB','FERT')"})])     # an update cannot switch a rule off
         created = service.bulk_create_rules.call_args.args[0][0]
         self.assertEqual((created["error_number"], created["project_id"], created["domain"]), ("MM-005", "p1", "material_master"))
+
+
+_SAVED = [
+    {"rule_id": "g1", "rule_name": "Gross Weight Non-Negative", "field_name": "BRGEW", "condition": "BRGEW >= 0",
+     "is_active": True, "error_number": "MM-019"},
+    {"rule_id": "g2", "rule_name": "Gross weight upper bound", "field_name": "BRGEW", "condition": "BRGEW <= 10000",
+     "is_active": True, "error_number": "MM-030"},
+    {"rule_id": "u1", "rule_name": "Weight unit allowed", "field_name": "GEWEI", "condition": "GEWEI IN ('KG','G')",
+     "is_active": True, "error_number": "MM-022"},
+    {"rule_id": "n1", "rule_name": "Net weight non-negative", "field_name": "NTGEW", "condition": "NTGEW >= 0",
+     "is_active": True, "error_number": "MM-020"},
+]
+_DOC = """BRGEW
+Gross Weight
+1. Identify blank or zero gross weights where required.
+2. Identify negative values.
+~~3. Identify unusually high weights.~~
+4. Weight unit must be KG, G or LB
+NTGEW
+1. Identify negative values.
+"""
+
+
+class SectionedFeedbackTests(unittest.IsolatedAsyncioTestCase):
+    """Text laid out by field: headings, then numbered checks worded differently from the saved rule names."""
+
+    def test_headings_set_the_field_of_the_lines_below(self) -> None:
+        heads, under = f.headings(f.parse(_DOC), _SAVED)
+        self.assertEqual(heads, {1, 2, 7})                      # "Gross Weight" is the label of BRGEW
+        self.assertEqual((under[3], under[5], under[8]), ("BRGEW", "BRGEW", "NTGEW"))
+
+    async def test_lines_are_matched_by_meaning_and_new_rules_checked_against_the_library(self) -> None:
+        seen = []
+
+        async def ask(_, message):
+            seen.append(message)
+            aliases = dict(re.findall(r"^(R\d+) \| [^|]* \| [^|]* \| ([^|]+?) \|", message, re.M))
+            by_name = {v: k for k, v in aliases.items()}
+            return [
+                {"ref": 3, "match": None, "rule": {"rule_name": "Gross weight filled", "field_name": "BRGEW", "condition": "NOT NULL"}},
+                {"ref": 4, "match": by_name["Gross Weight Non-Negative"], "rule": None},
+                {"ref": 5, "match": by_name["Gross weight upper bound"], "rule": None},
+                # a "new" rule of the same kind as a saved one: becomes an update of that rule
+                {"ref": 6, "match": None, "rule": {"rule_name": "Weight unit values", "field_name": "GEWEI",
+                                                   "condition": "GEWEI IN ('KG','G','LB')"}},
+                {"ref": 8, "match": by_name["Net weight non-negative"], "rule": None},
+            ]
+        actions = {a["line"]: a for a in await f.complete(f.parse(_DOC), _SAVED, ask, "REQUEST")}
+        self.assertIn("4. [field BRGEW] 2. Identify negative values.", seen[0])
+        self.assertEqual({n: a["action"] for n, a in actions.items()},
+                         {1: "heading", 2: "heading", 3: "create", 4: "none", 5: "strike", 6: "update", 7: "heading", 8: "none"})
+        self.assertEqual((actions[5]["rule_id"], actions[6]["rule_id"]), ("g2", "u1"))
+        self.assertEqual(actions[6]["after"]["condition"], "GEWEI IN ('KG','G','LB')")
+        self.assertIn("MM-019", actions[4]["note"])
+
+    async def test_a_new_rule_already_in_the_library_is_not_created_twice(self) -> None:
+        async def ask(_, message):
+            return [{"ref": 1, "match": None, "rule": {"rule_name": "Gross weight not negative", "field_name": "BRGEW",
+                                                       "condition": "BRGEW >= 0"}},
+                    {"ref": 2, "match": None, "rule": {"rule_name": "Net weight filled", "field_name": "NTGEW", "condition": "NOT NULL"}},
+                    {"ref": 3, "match": None, "rule": {"rule_name": "Net weight required", "field_name": "NTGEW", "condition": "NOT NULL"}}]
+        actions = await f.complete(f.parse("weights must be positive\nnet weight filled\nnet weight required"), _SAVED, ask, "R")
+        self.assertEqual([a["action"] for a in actions], ["none", "create", "none"])   # the third repeats the second
 
 
 if __name__ == "__main__":

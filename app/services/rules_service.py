@@ -15,7 +15,7 @@ import psycopg2.pool
 from psycopg2.extras import RealDictCursor
 
 from app.config import DATABASE_URL
-from app.services import frame_cache
+from app.services import frame_cache, rule_history
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +205,7 @@ _SCHEMA_LOCK_ID = 727_001   # advisory lock: only one process changes the schema
 
 def _schema_steps() -> list[str]:
     return [_DDL, _DDL_PROJECTS, _MIGRATION_ADD_ERROR_COLS, _MIGRATION_ADD_PROJECT_COL,
-            _DDL_EDA_PROFILES, _DDL_EXCEL_PG, _DDL_PRECHECKS, _DDL_EDA_FILES]
+            _DDL_EDA_PROFILES, _DDL_EXCEL_PG, _DDL_PRECHECKS, _DDL_EDA_FILES, rule_history.DDL]
 
 
 def _schema_current(cur: Any, version: str, tables: list[str]) -> bool:
@@ -374,6 +374,7 @@ class RulesService:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM sap_rules WHERE project_id = %s", (project_id,))
                 count = cur.rowcount
+                cur.execute("DELETE FROM rule_changes WHERE project_id = %s", (project_id,))
                 cur.execute("DELETE FROM eda_profiles WHERE project_id = %s", (project_id,))
                 purge_files(cur)
                 cur.execute("DELETE FROM excel_pg_loads WHERE project_id = %s", (project_id,))
@@ -470,7 +471,7 @@ class RulesService:
                 return _row(r) if r else None
 
     def create_rule(self, data: dict[str, Any]) -> dict[str, Any]:
-        rule_id = str(uuid.uuid4())[:12]
+        rule_id = data.get("rule_id") or str(uuid.uuid4())[:12]     # a given id brings back an undone deletion
         sql = """
             INSERT INTO sap_rules
               (rule_id, project_id, domain, sub_topic, sheet_name, rule_name, description,
@@ -511,6 +512,7 @@ class RulesService:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute(sql, row)
                 result = cur.fetchone()
+                rule_history.record(cur, "create", None, result)
             conn.commit()
         return _row(result)
 
@@ -518,8 +520,6 @@ class RulesService:
         return [self.create_rule(d) for d in rules_data]
 
     def update_rule(self, rule_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
-        if not self.get_rule(rule_id):
-            return None
         col_map = {
             "sub_topic":       "sub_topic",
             "sheet_name":      "sheet_name",
@@ -548,32 +548,43 @@ class RulesService:
         sql = f"UPDATE sap_rules SET {', '.join(sets)} WHERE rule_id = %s RETURNING *"
         with _conn() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("SELECT * FROM sap_rules WHERE rule_id = %s FOR UPDATE", (rule_id,))
+                before = cur.fetchone()
+                if not before:
+                    conn.rollback()
+                    return None
                 cur.execute(sql, params)
                 result = cur.fetchone()
+                rule_history.record(cur, "update", before, result)
             conn.commit()
         return _row(result) if result else None
 
     def delete_rule(self, rule_id: str) -> bool:
         with _conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM sap_rules WHERE rule_id = %s", (rule_id,))
-                deleted = cur.rowcount > 0
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("DELETE FROM sap_rules WHERE rule_id = %s RETURNING *", (rule_id,))
+                rows = cur.fetchall()
+                for row in rows:
+                    rule_history.record(cur, "delete", row, None)
             conn.commit()
-        return deleted
+        return bool(rows)
 
     def delete_all_rules(self, project_id: str, domain: str | None = None) -> int:
         """Delete all rules of a project, optionally filtered by domain. Returns count deleted."""
         with _conn() as conn:
-            with conn.cursor() as cur:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 if domain:
                     cur.execute(
-                        "DELETE FROM sap_rules WHERE project_id = %s AND domain = %s", (project_id, domain)
+                        "DELETE FROM sap_rules WHERE project_id = %s AND domain = %s RETURNING *", (project_id, domain)
                     )
                 else:
-                    cur.execute("DELETE FROM sap_rules WHERE project_id = %s", (project_id,))
-                count = cur.rowcount
+                    cur.execute("DELETE FROM sap_rules WHERE project_id = %s RETURNING *", (project_id,))
+                rows = cur.fetchall()
+                with rule_history.batch("Deleted all rules"):
+                    for row in rows:
+                        rule_history.record(cur, "delete", row, None)
             conn.commit()
-        return count
+        return len(rows)
 
     def get_stats(self, project_id: str | None = None) -> dict[str, Any]:
         where = "WHERE project_id = %s" if project_id else ""
