@@ -8,6 +8,7 @@ from typing import Any, Iterable
 
 from psycopg2.extras import Json, RealDictCursor
 
+from app.services import field_meanings
 from app.services.precheck_core import field_ref, field_summary, rule_ref, summarize
 from app.services.rules_service import _conn, _row
 
@@ -61,8 +62,11 @@ def get_run(profile_id: str, project_id: str, with_groups: bool = False) -> dict
             run = _row(row)
             for result in run["results"]:
                 result["rule_ref"] = rule_ref(project_id, result)
-            for item in run["summary"].get("fields", []):
+            fields = run["summary"].get("fields", [])
+            meaning = field_meanings.meanings(f["field"] for f in fields)
+            for item in fields:
                 item["rule_ref"] = field_ref(project_id, run["options"].get("domain"), item["field"])
+                item["meaning"] = meaning.get(str(item["field"]), "")
             return run
 
 

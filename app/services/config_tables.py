@@ -42,6 +42,7 @@ def _ensure_table(cur: Any) -> None:
     global _ready
     if not _ready:
         cur.execute(_DDL)
+        cur.connection.commit()        # also when the caller only reads, so the table is not rolled back
         _ready = True
 
 

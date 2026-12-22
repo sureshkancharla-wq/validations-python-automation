@@ -207,8 +207,11 @@ def _field_summary_sheet(ws: Worksheet, subtitle: str, fields: list[dict[str, An
     ]
 
     def values(i: int, f: dict[str, Any]) -> list[Any]:
-        meaning = sap_field(f["field"])
-        return [i, f["sheet"], f["field"], f"{meaning.table}: {meaning.label}" if meaning else "", f["rows"], f["filled"],
+        meaning = f.get("meaning")
+        if meaning is None:                      # a run read without meanings: the built-in dictionary only
+            known = sap_field(f["field"])
+            meaning = f"{known.table}: {known.label}" if known else ""
+        return [i, f["sheet"], f["field"], meaning, f["rows"], f["filled"],
                 f["blank"], f["zero"], f["filled"] / f["rows"] if f["rows"] else None, f["distinct"],
                 f.get("checks", 0), f.get("failed", 0), f.get("errors", 0),
                 groups.link(f["field"])[0] if groups else "SAP rules not in this report"]
