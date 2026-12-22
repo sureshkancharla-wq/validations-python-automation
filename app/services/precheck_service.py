@@ -16,7 +16,7 @@ from app.services import precheck_store, progress
 from app.services.material_prechecks import SECTIONS, find_base_sheet, run_material_prechecks
 from app.services.parallel import parallel_map, worker_count
 from app.services.precheck_core import OBJECT_KEYS, ResultBuilder, SourceWorkbook, alias_names, count_column, norm
-from app.services.rule_runner import DEFAULT_KEY, run_rules
+from app.services.rule_runner import DEFAULT_KEY, RuleNotRunnable, _target_sheet, run_rules
 from app.services.rules_service import RulesService
 
 _RULES_PER_TASK = 12
@@ -146,27 +146,71 @@ def evaluate(run_id: str, frames: dict[str, pd.DataFrame], material: bool, rules
                 announce(n)
 
 
+RULE_STATUS = {"active": "switched on", "inactive": "switched off", "all": "all"}
+
+
+def _rule_sheet(workbook: SourceWorkbook, rule: dict[str, Any]) -> str | None:
+    """Sheet of the file a rule checks, or None when the file has no sheet for it."""
+    try:
+        return _target_sheet(workbook, rule)
+    except RuleNotRunnable:
+        return None
+
+
 def run(
     project_id: str, profile_id: str, frames: dict[str, pd.DataFrame],
     material: bool, sap_rules: bool, domain: str = "", references: dict[str, pd.DataFrame] | None = None,
+    sheets: list[str] | None = None, rule_status: str = "active",
 ) -> dict[str, Any]:
+    """Run the checks. `sheets` limits the checking to those sheets of the file (the others stay available for
+    look-ups); `rule_status` picks switched-on ("active"), switched-off ("inactive") or all saved rules."""
     notes = []
     references = references or {}
-    used = [name for name in references if SourceWorkbook(frames).find_sheet(name) is None]
-    options = {"material": material, "sap_rules": sap_rules, "domain": domain, "notes": notes, "config_tables": used}
+    rule_status = rule_status if rule_status in RULE_STATUS else "active"
+    whole = SourceWorkbook(frames)
+    used = [name for name in references if whole.find_sheet(name) is None]
+    chosen = [s for s in frames if s in set(sheets or [])] if sheets else list(frames)
+    if sheets and not chosen:
+        raise ValueError("None of the selected sheets is in this file.")
+    options = {"material": material, "sap_rules": sap_rules, "domain": domain, "notes": notes, "config_tables": used,
+               "sheets": chosen if len(chosen) < len(frames) else [], "rule_status": rule_status}
     if used:
         notes.append(f"Config tables used for look-ups: {', '.join(f'{n} ({len(references[n]):,} rows)' for n in used)}.")
-    if material and find_base_sheet(SourceWorkbook(frames)) is None:
-        notes.append("Material pre-checks skipped: no sheet with a material number (MATNR) and material type (MTART) was found.")
+    checked = {s: frames[s] for s in chosen}
+    if len(chosen) < len(frames):
+        others = [s for s in frames if s not in checked]
+        notes.append(f"Checked {len(chosen)} of {len(frames)} sheets: {', '.join(chosen)}. "
+                     f"The other sheets were only used for look-ups.")
+        references = {**references, **{s: frames[s] for s in others}}   # a file sheet wins over a config table
+    if material and find_base_sheet(SourceWorkbook(checked)) is None:
+        notes.append("Material pre-checks skipped: no selected sheet has a material number (MATNR) and material type (MTART)."
+                     if len(chosen) < len(frames) else
+                     "Material pre-checks skipped: no sheet with a material number (MATNR) and material type (MTART) was found.")
         material = False
     rules = RulesService().list_rules(project_id=project_id, domain=domain or None) if sap_rules else []
-    struck = sum(not r.get("is_active", True) for r in rules)
-    rules = [r for r in rules if r.get("is_active", True)]
+    off = sum(not r.get("is_active", True) for r in rules)
+    if rule_status == "active":
+        rules = [r for r in rules if r.get("is_active", True)]
+        if off:
+            notes.append(f"{off} SAP rule{'s' if off != 1 else ''} switched off (struck through) in SAP Rules "
+                         f"{'were' if off != 1 else 'was'} not run.")
+    elif rule_status == "inactive":
+        rules = [r for r in rules if not r.get("is_active", True)]
+        if rules:
+            notes.append(f"Only the {len(rules)} switched-off (struck through) SAP rule{'s were' if len(rules) != 1 else ' was'} run.")
+    elif off:
+        notes.append(f"All saved SAP rules were run, including {off} switched off (struck through).")
+    if len(chosen) < len(frames) and rules:
+        keep = [r for r in rules if _rule_sheet(whole, r) in checked]
+        if len(keep) < len(rules):
+            left = len(rules) - len(keep)
+            notes.append(f"{left} SAP rule{'s' if left != 1 else ''} on other sheets (or on no sheet of this file) "
+                         f"{'were' if left != 1 else 'was'} not run.")
+        rules = keep
     if sap_rules and not rules:
-        notes.append("No active SAP rules found for this selection.")
-    if struck:
-        notes.append(f"{struck} SAP rule{'s' if struck != 1 else ''} switched off (struck through) in SAP Rules "
-                     f"{'were' if struck != 1 else 'was'} not run.")
+        kind = "" if rule_status == "all" else RULE_STATUS[rule_status] + " "
+        notes.append(f"No {kind}SAP rules found for this selection.")
+    frames = checked
     run_id = str(uuid.uuid4())[:12]
     with tempfile.TemporaryDirectory(prefix="prechecks_", ignore_cleanup_errors=True) as folder:
         precheck_store.save_run(run_id, project_id, profile_id, options,

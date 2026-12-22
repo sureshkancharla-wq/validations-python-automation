@@ -329,6 +329,43 @@ def number(rules: list[dict[str, Any]], domain: str, existing: list[dict[str, An
         rule["error_number"] = f"{prefix}-{n:03d}"
 
 
+def drop_saved(rules: list[dict[str, Any]], existing: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split rules about to be saved into (new, already there): a rule with the same field and condition as a saved
+    rule (switched on or off), or as an earlier rule of the same list, is not saved a second time.
+    Rules that update a saved rule ("updates") are always kept."""
+    saved = {_identity(r)[1:]: r for r in existing}
+    seen: set[Any] = set()
+    kept: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for rule in rules:
+        if "updates" in rule:
+            kept.append(rule)
+            continue
+        key = _identity(rule)[1:]
+        if key in saved or key in seen:
+            twin = saved.get(key)
+            skipped.append({**rule, "saved_as": (twin or {}).get("error_number") or "",
+                            "saved_active": bool((twin or {}).get("is_active", True))})
+            continue
+        seen.add(key)
+        kept.append(rule)
+    return kept, skipped
+
+
+def free_numbers(rules: list[dict[str, Any]], domain: str, existing: list[dict[str, Any]]) -> None:
+    """Give a new rule the next free error number when its number is missing or already used in the library."""
+    taken = {str(r.get("error_number") or "").upper() for r in existing} - {""}
+    fresh = []
+    for rule in rules:
+        num = str(rule.get("error_number") or "").upper()
+        if num and num not in taken:
+            taken.add(num)
+        else:
+            fresh.append(rule)
+    if fresh:
+        number(fresh, domain, existing + [r for r in rules if r not in fresh])
+
+
 def repair_message(rules: list[tuple[dict[str, Any], str]], columns: list[str]) -> str:
     listed = "\n".join(f'{n}. field_name "{r["field_name"]}", rule "{r["rule_name"]}", condition: {r["condition"]}\n'
                        f"   Problem: {problem}" for n, (r, problem) in enumerate(rules, start=1))

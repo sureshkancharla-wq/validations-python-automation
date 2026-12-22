@@ -199,6 +199,17 @@
     /* Pre-checks & SAP rules runner */
     .pc-run { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: .75rem; }
     .pc-run label { display: inline-flex; align-items: center; gap: .35rem; font-size: .84rem; cursor: pointer; }
+    .pc-sheets { position: relative; }
+    .pc-sheets > summary { list-style: none; cursor: pointer; font-size: .84rem; padding: .4rem .7rem; border: 1px solid var(--border);
+      border-radius: 6px; background: #fff; white-space: nowrap; max-width: 22rem; overflow: hidden; text-overflow: ellipsis; }
+    .pc-sheets > summary::-webkit-details-marker { display: none; }
+    .pc-sheets > summary::after { content: ' ▾'; color: var(--text-muted); }
+    .pc-sheets-pop { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 16rem; max-width: 28rem; max-height: 50vh;
+      overflow: auto; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(15,23,42,.15); padding: .5rem .65rem; }
+    .pc-sheets-pop label { display: flex; padding: .2rem 0; }
+    .pc-sheets-pop .pc-sheet-rows { margin-left: auto; padding-left: 1rem; color: var(--text-muted); font-size: .75rem; }
+    .pc-sheets-tools { display: flex; gap: .75rem; border-bottom: 1px solid var(--border); padding-bottom: .35rem; margin-bottom: .3rem; }
+    .pc-sheets-tools button { background: none; border: none; color: var(--primary, #0a6ed1); cursor: pointer; font-size: .78rem; padding: 0; }
     .pc-status { display: inline-block; font-size: .66rem; font-weight: 700; text-transform: uppercase; padding: .12rem .45rem; border-radius: 4px; white-space: nowrap; }
     .pc-status.failed { background: var(--danger-pale); color: var(--danger); }
     .pc-status.passed { background: var(--success-pale); color: var(--success); }
@@ -343,6 +354,19 @@
           <label><input type="checkbox" id="pc-material" checked /> Material Master pre-checks</label>
           <label><input type="checkbox" id="pc-rules" checked /> SAP rules</label>
           <select id="pc-domain" aria-label="SAP rules domain"><option value="">All domains</option></select>
+          <select id="pc-rule-status" aria-label="Which SAP rules to run" title="Rules switched off (struck through) in SAP Rules are normally not run">
+            <option value="active">Switched-on rules</option>
+            <option value="inactive">Switched-off rules only</option>
+            <option value="all">All rules (on and off)</option>
+          </select>
+          <details class="pc-sheets" id="pc-sheets">
+            <summary id="pc-sheets-label" title="Sheets of the file to check">All sheets</summary>
+            <div class="pc-sheets-pop">
+              <div class="pc-sheets-tools"><button type="button" onclick="setPcSheets(true)">Select all</button><button type="button" onclick="setPcSheets(false)">Clear</button></div>
+              <div id="pc-sheets-list"><span class="muted">Profile a file first.</span></div>
+              <p class="muted" style="font-size:.72rem;margin:.35rem 0 0">Unticked sheets are not checked but can still be looked up by rules (e.g. EXISTS IN MARC).</p>
+            </div>
+          </details>
           <button class="btn btn-primary" id="pc-run-btn" onclick="runPrechecks()">Run checks</button>
           <span class="muted" id="pc-file-status"></span>
         </div>
@@ -1056,7 +1080,45 @@ const PC = { run: null, status: '', shown: [], check: null, bucket: '', page: 1 
 const PC_STATUS = { failed: 'Failed', passed: 'Passed', not_run: 'Not run', info: 'Count' };
 const pcUrl = path => `/eda/history/${encodeURIComponent(S.historyId)}/prechecks${path}`;
 
+// Sheets picked for Run checks, kept per profile while the page is open
+const PC_SHEETS = {};
+function pcSheetNames() { return (S.profile?.sheets || []).filter(s => !s.scope_note).map(s => s.name); }
+function pcPicked() {
+  const names = pcSheetNames();
+  return PC_SHEETS[S.historyId] || (PC_SHEETS[S.historyId] = new Set(names));
+}
+function renderPcSheets() {
+  const list = document.getElementById('pc-sheets-list'), sheets = (S.profile?.sheets || []).filter(s => !s.scope_note);
+  if (!sheets.length) { list.innerHTML = '<span class="muted">Profile a file first.</span>'; updatePcSheetsLabel(); return; }
+  const picked = pcPicked();
+  list.innerHTML = sheets.map((s, i) => `<label><input type="checkbox" data-pc-sheet="${i}" ${picked.has(s.name) ? 'checked' : ''}
+      onchange="togglePcSheet(${i}, this.checked)"> ${esc(s.name)}<span class="pc-sheet-rows">${fmt(s.rows)} rows</span></label>`).join('');
+  updatePcSheetsLabel();
+}
+function togglePcSheet(i, on) {
+  const name = pcSheetNames()[i], picked = pcPicked();
+  on ? picked.add(name) : picked.delete(name);
+  updatePcSheetsLabel();
+}
+function setPcSheets(all) {
+  PC_SHEETS[S.historyId] = new Set(all ? pcSheetNames() : []);
+  renderPcSheets();
+}
+function updatePcSheetsLabel() {
+  const names = pcSheetNames(), picked = names.filter(n => pcPicked().has(n));
+  const label = document.getElementById('pc-sheets-label');
+  label.textContent = !names.length || picked.length === names.length ? 'All sheets'
+    : !picked.length ? 'No sheet selected'
+    : picked.length <= 2 ? picked.join(', ') : `${picked.length} of ${names.length} sheets`;
+  label.title = picked.length && picked.length < names.length ? 'Checking: ' + picked.join(', ') : 'Sheets of the file to check';
+}
+document.addEventListener('click', e => {
+  const box = document.getElementById('pc-sheets');
+  if (box && box.open && !box.contains(e.target)) box.open = false;
+});
+
 function renderPrecheckFile() {
+  renderPcSheets();
   const ready = S.fileStored || Boolean(S.profileFile);
   document.getElementById('pc-run-btn').disabled = !ready || !S.historyId;
   document.getElementById('pc-file-status').textContent = ready
@@ -1080,6 +1142,8 @@ async function loadPrechecks() {
 async function runPrechecks() {
   const material = document.getElementById('pc-material').checked, rules = document.getElementById('pc-rules').checked;
   if (!material && !rules) { toast('Select material pre-checks, SAP rules or both.', 'error'); return; }
+  const allSheets = pcSheetNames(), sheets = allSheets.filter(n => pcPicked().has(n));
+  if (allSheets.length && !sheets.length) { toast('Select at least one sheet to check.', 'error'); return; }
   const btn = document.getElementById('pc-run-btn'), id = S.historyId;
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Running…';
   const job = newJobId(), progress = startProgress('pc-progress', 'Checks progress', job, !S.fileStored);
@@ -1089,6 +1153,8 @@ async function runPrechecks() {
     fd.append('project_id', PROJECT_ID);
     fd.append('material', material); fd.append('sap_rules', rules);
     fd.append('domain', document.getElementById('pc-domain').value);
+    fd.append('rule_status', document.getElementById('pc-rule-status').value);
+    if (sheets.length < allSheets.length) fd.append('sheets', JSON.stringify(sheets));
     fd.append('job', job);
     const data = await postWithProgress(pcUrl(''), fd, S.fileStored ? () => {} : progress.upload);
     if (id === S.historyId) { S.fileStored = true; setPrecheckRun(data.data); renderCustomDuplicateCheck(); }

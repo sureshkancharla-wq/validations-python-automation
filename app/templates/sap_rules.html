@@ -2031,11 +2031,26 @@ function addUserMessage(text) {
 const genSets = {};
 let genSeq = 0;
 
-function markRuleSaved(row, updated) {
+function markRuleSaved(row, updated, already = null) {
   if (!row) return;
   row.classList.add('saved');
   const b = row.querySelector('.save-rule-btn');
-  if (b) { b.disabled = true; b.classList.add('saved'); b.textContent = updated ? '✓ Updated' : '✓ Added'; }
+  if (!b) return;
+  b.disabled = true; b.classList.add('saved');
+  if (already) {
+    b.textContent = `✓ Already in library${already.saved_as ? ' (' + already.saved_as + ')' : ''}`;
+    b.title = already.saved_active ? 'The library already has this check, so it was not saved twice.'
+                                   : 'The library has this check, struck off. Switch it on in the Rules Library instead.';
+  } else {
+    b.textContent = updated ? '✓ Updated' : '✓ Added';
+  }
+}
+
+function skippedText(res) {
+  const s = res.skipped_rules || [];
+  if (!s.length) return '';
+  const off = s.filter(r => !r.saved_active).length;
+  return ` ${s.length} already in the library, not saved twice${off ? ` (${off} of them struck off)` : ''}.`;
 }
 
 function refreshSaveAll(setId) {
@@ -2321,7 +2336,7 @@ async function applyFeedback(id) {
     document.querySelectorAll(`input[data-fb="${id}"]`).forEach(c => { c.disabled = true; });
     await loadLibraryRules();
     await refreshSidebarCount();
-    showToast(`Struck off ${d.strike}, updated ${d.update}, created ${d.create}, switched on ${d.reactivate}.`, 'success');
+    showToast(`Struck off ${d.strike}, updated ${d.update}, created ${d.create}, switched on ${d.reactivate}.${d.already_saved ? ` ${d.already_saved} already in the library, not created twice.` : ''}`, 'success');
   } catch (e) {
     btn.disabled = false; btn.textContent = 'Apply selected';
     showToast('Could not apply: ' + e.message, 'error');
@@ -2579,17 +2594,19 @@ async function saveSingleRule(btn, cardId) {
   const rule = genSets[setId][+row.dataset.idx];
   btn.disabled = true;
   try {
-    await api('POST', '/rules/save-generated', {
+    const res = await api('POST', '/rules/save-generated', {
       project_id: state.activeProject,
       domain: state.activeDomain,
       sub_topic: document.getElementById('subtopic-select').value,
       rules: [rule],
     });
-    markRuleSaved(row, !!rule.updates);
+    const already = (res.skipped_rules || [])[0] || null;
+    markRuleSaved(row, !!rule.updates, already);
     refreshSaveAll(setId);
     await loadLibraryRules();
     await refreshSidebarCount();
-    showToast(rule.updates ? 'Saved rule updated.' : 'Rule added to library.', 'success');
+    showToast(already ? `Already in the library${already.saved_as ? ' as ' + already.saved_as : ''}${already.saved_active ? '' : ' (struck off)'}: not saved twice.`
+                      : rule.updates ? 'Saved rule updated.' : 'Rule added to library.', already ? 'info' : 'success');
   } catch (e) {
     btn.disabled = false;
     showToast('Failed to save: ' + e.message, 'error');
@@ -2612,11 +2629,15 @@ async function saveAllRules(btn, setId) {
       sub_topic: document.getElementById('subtopic-select').value,
       rules,
     });
-    rows.forEach((r, i) => markRuleSaved(r, !!rules[i].updates));
+    const skipped = [...(res.skipped_rules || [])];
+    rows.forEach((r, i) => {
+      const k = skipped.findIndex(x => x.rule_name === (rules[i].rule_name || ''));
+      markRuleSaved(r, !!rules[i].updates, k >= 0 ? skipped.splice(k, 1)[0] : null);
+    });
     refreshSaveAll(setId);
     await loadLibraryRules();
     await refreshSidebarCount();
-    showToast(`${res.created ?? res.count} rules added${res.updated ? `, ${res.updated} saved rules updated` : ''}.`, 'success');
+    showToast(`${res.created ?? res.count} rules added${res.updated ? `, ${res.updated} saved rules updated` : ''}.${skippedText(res)}`, 'success');
   } catch (e) {
     btn.disabled = false;
     btn.innerHTML = label;
