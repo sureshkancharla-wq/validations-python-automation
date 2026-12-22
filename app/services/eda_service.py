@@ -15,7 +15,7 @@ import pandas as pd
 
 from app.services import eda_quality, eda_relations, frame_cache, progress, sap_fields
 from app.services.eda_quality import shape as _shape
-from app.services.parallel import parallel_map, worker_count
+from app.services.parallel import parallel_map, shared_pool, worker_count
 
 _SAMPLE_SIZE = 5000          # values sampled per column for pattern / type inference
 _LOW_CARDINALITY = 20        # distinct values at or below this are listed as allowed values
@@ -125,7 +125,7 @@ def _profile_column(name: str, raw: pd.Series, total_rows: int) -> dict[str, Any
         if not dates.empty:
             profile.update(min=_to_py(dates.min()), max=_to_py(dates.max()))
 
-    profile["issues"] = []  # filled from the normalization findings in _profile_sheet
+    profile["issues"] = []  # filled from the normalization findings in _analyze_column
     profile["checks"] = _suggest_checks(profile)
     return profile
 
@@ -186,83 +186,92 @@ def _analyze_column(task: tuple[str, str, pd.Series, int]) -> tuple[dict[str, An
     return profile, findings, meta
 
 
-def _profile_sheet(
-    name: str, df: pd.DataFrame, meta: dict[str, Any], column_meta: dict[tuple[str, str], dict[str, Any]],
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    rows = len(df)
-    kept = [c for c in df.columns if not str(c).startswith("Unnamed:") or df[c].notna().any()]
-    columns: list[dict[str, Any]] = []
-    progress.report(0, f'Sheet "{name}": checking {len(kept)} columns', _COLUMNS_FROM, df.size * _SECONDS_BEFORE)
-    dup_rows = int(df.duplicated().sum()) if rows else 0
+def _kept_columns(df: pd.DataFrame) -> list[str]:
+    return [c for c in df.columns if not str(c).startswith("Unnamed:") or df[c].notna().any()]
 
-    findings: list[dict[str, Any]] = []
-    code_like_fields: set[str] = set()
-    tasks = ((name, c, df[c], rows) for c in kept)
-    for prof, col_findings, col_meta in parallel_map(_analyze_column, tasks, worker_count(df.size)):
-        columns.append(prof)
-        column_meta[(name, prof["name"])] = col_meta
-        if col_meta["code_like"]:
-            code_like_fields.add(prof["name"])
-        findings.extend(col_findings)
-        checked, step = len(columns), (_COLUMNS_TO - _COLUMNS_FROM) / len(kept)
-        progress.report(_COLUMNS_FROM + step * checked, f'Sheet "{name}": checked column {checked} of {len(kept)}',
-                        _COLUMNS_FROM + step * min(len(kept), checked + _AHEAD),
-                        df.size * _SECONDS_COLUMNS * _AHEAD / len(kept))
 
-    progress.report(_COLUMNS_TO, f'Sheet "{name}": looking for duplicates', _RELATIONS_FROM, df.size * _SECONDS_AFTER)
-    key_columns, key_source, missing_key_fields = eda_quality.primary_key_columns(
-        name, df, code_like_fields,
-    )
-    key_findings, duplicate_key_rows, duplicate_keys = eda_quality.duplicate_key_findings(
-        name, df, key_columns, sap_table_key=key_source == "SAP table definition",
-    )
-    if key_findings:
-        for finding in key_findings:
-            key_issue = f"{finding['issue']} ({finding['count']:,} rows)"
-            for prof in columns:
-                if prof["name"] in finding["column"].split(" + "):
-                    prof["issues"].append(key_issue)
-                    prof["is_key_column"] = True
-        findings.extend(key_findings)
-
-    business_findings, duplicate_business_keys = eda_quality.potential_business_duplicate_findings(name, df)
-    findings.extend(business_findings)
-
-    findings.extend(eda_quality.row_findings(name, df))
-    progress.report(_RELATIONS_FROM, f'Sheet "{name}": comparing columns', 1, df.size * _SECONDS_RELATIONS)
-    relation_findings, relations = eda_relations.analyze(name, df, key_columns)
-    findings.extend(relation_findings)
-
-    scope_note = ""
+def _scope_note(df: pd.DataFrame) -> str:
     for v in df.head(10).values.ravel():
         if not isinstance(v, str):
             continue
         low = v.lower()
         if "not in-scope" in low or "not in scope" in low or "out of scope" in low:
-            scope_note = v.strip()
-            break
+            return v.strip()
+    return ""
+
+
+def _sheet_checks(task: tuple[str, pd.DataFrame, set[str]]) -> dict[str, Any]:
+    """Checks over whole rows of one sheet (duplicates, keys, relations); runs in a worker process for large files."""
+    name, df, code_like_fields = task
+    key_columns, key_source, missing_key_fields = eda_quality.primary_key_columns(name, df, code_like_fields)
+    key_findings, duplicate_key_rows, duplicate_keys = eda_quality.duplicate_key_findings(
+        name, df, key_columns, sap_table_key=key_source == "SAP table definition",
+    )
+    business_findings, duplicate_business_keys = eda_quality.potential_business_duplicate_findings(name, df)
+    row_findings = eda_quality.row_findings(name, df)
+    relation_findings, relations = eda_relations.analyze(name, df, key_columns)
+    return {
+        "dup_rows": int(df.duplicated().sum()) if len(df) else 0,
+        "key_columns": key_columns, "key_source": key_source, "missing_key_fields": missing_key_fields,
+        "key_findings": key_findings, "duplicate_key_rows": duplicate_key_rows, "duplicate_keys": duplicate_keys,
+        "business_findings": business_findings, "duplicate_business_keys": duplicate_business_keys,
+        "row_findings": row_findings, "relation_findings": relation_findings, "relations": relations,
+        "scope_note": _scope_note(df),
+    }
+
+
+def _profile_sheet(
+    name: str, df: pd.DataFrame, meta: dict[str, Any], column_meta: dict[tuple[str, str], dict[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """One sheet in this process (profile_file does the same for all sheets with shared workers)."""
+    columns, found, code_like = [], [], set()
+    for prof, col_findings, col_meta in map(_analyze_column, ((name, c, df[c], len(df)) for c in _kept_columns(df))):
+        columns.append(prof)
+        column_meta[(name, prof["name"])] = col_meta
+        if col_meta["code_like"]:
+            code_like.add(prof["name"])
+        found.extend(col_findings)
+    return _sheet_result(name, df, meta, columns, found, _sheet_checks((name, df, code_like)))
+
+
+def _sheet_result(
+    name: str, df: pd.DataFrame, meta: dict[str, Any], columns: list[dict[str, Any]],
+    column_findings: list[dict[str, Any]], checks: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    rows = len(df)
+    findings = list(column_findings)
+    for finding in checks["key_findings"]:
+        key_issue = f"{finding['issue']} ({finding['count']:,} rows)"
+        for prof in columns:
+            if prof["name"] in finding["column"].split(" + "):
+                prof["issues"].append(key_issue)
+                prof["is_key_column"] = True
+    findings.extend(checks["key_findings"])
+    findings.extend(checks["business_findings"])
+    findings.extend(checks["row_findings"])
+    findings.extend(checks["relation_findings"])
 
     return {
         "name": name,
         "rows": rows,
         "column_count": len(columns),
-        "duplicate_rows": dup_rows,
-        "duplicate_key_rows": duplicate_key_rows,
-        "duplicate_keys": duplicate_keys,
-        "duplicate_business_keys": duplicate_business_keys,
+        "duplicate_rows": checks["dup_rows"],
+        "duplicate_key_rows": checks["duplicate_key_rows"],
+        "duplicate_keys": checks["duplicate_keys"],
+        "duplicate_business_keys": checks["duplicate_business_keys"],
         "finding_count": len(findings),
         "empty_columns": [c["name"] for c in columns if c["type"] == "empty"],
         "mandatory_columns": [c["name"] for c in columns if c["mandatory_marker"]],
-        "primary_key_columns": key_columns,
-        "relations": relations,
-        "primary_key_source": key_source,
-        "primary_key_missing_fields": missing_key_fields,
+        "primary_key_columns": checks["key_columns"],
+        "relations": checks["relations"],
+        "primary_key_source": checks["key_source"],
+        "primary_key_missing_fields": checks["missing_key_fields"],
         "unique_key_candidates": [c["name"] for c in columns
                                   if c["is_unique"] and c["non_null"] == rows and rows > 1
                                   and c["type"] in ("code", "numeric code", "integer")],
         "tab_color": meta.get("tab_color", ""),
         "header_colors": meta.get("header_colors", {}),
-        "scope_note": scope_note,
+        "scope_note": checks["scope_note"],
         "columns": columns,
     }, findings
 
@@ -332,26 +341,66 @@ def _read_frames(content: bytes, filename: str) -> tuple[dict[str, pd.DataFrame]
 # Progress bar: share and speed of the steps that cannot report from inside, measured on a 98 MB workbook
 _READ_SHARE = 0.48
 READ_SECONDS_PER_MB = 1.2
-_COLUMNS_FROM, _COLUMNS_TO, _RELATIONS_FROM = 0.08, 0.85, 0.88    # of one sheet: duplicate rows, columns, keys, relations
+# profiling costs ~8 µs a cell; starting workers on Windows takes ~2 s, so they pay off from about 4 s of work
+_PARALLEL_FROM_CELLS = 500_000
+_COLUMN_SHARE = 0.8            # of the profiling after reading: column checks, then whole-row checks
 _SECONDS_BEFORE, _SECONDS_COLUMNS, _SECONDS_AFTER, _SECONDS_RELATIONS = 4e-7, 3.2e-6, 1.5e-7, 5e-7    # per cell
 _AHEAD = 6                     # columns finish in groups, so the bar moves on towards the next few
 
 
 def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Profile every sheet. All sheets share one set of worker processes, sized by the cells of the whole file:
+    first every column of every sheet is checked, then the whole-row checks of every sheet."""
     sheet_metadata = sheet_metadata or {}
     progress.report(0, "Reading the file", _READ_SHARE, len(content) / 2**20 * READ_SECONDS_PER_MB)
     cleaned, label_rows = load_frames(content, filename)
     cells = sum(df.size for df in cleaned.values()) or 1
+    kept = {n: _kept_columns(df) for n, df in cleaned.items()}
+    total_columns = sum(len(k) for k in kept.values()) or 1
+    workers = worker_count(cells, _PARALLEL_FROM_CELLS)
+    speed = max(1, workers)
 
     column_meta: dict[tuple[str, str], dict[str, Any]] = {}
+    columns: dict[str, list[dict[str, Any]]] = {n: [] for n in cleaned}
+    column_findings: dict[str, list[dict[str, Any]]] = {n: [] for n in cleaned}
+    code_like: dict[str, set[str]] = {n: set() for n in cleaned}
+    checks: dict[str, dict[str, Any]] = {}
+    tasks = ((n, c, df[c], len(df)) for n, df in cleaned.items() for c in kept[n])
+    per_column = cells * _SECONDS_COLUMNS / total_columns / speed
+    with progress.part(_READ_SHARE, 1), shared_pool(workers) as pool:
+        progress.report(0, f"Checking {total_columns:,} columns in {len(cleaned)} sheet(s)",
+                        _COLUMN_SHARE * min(total_columns, _AHEAD) / total_columns, per_column * min(total_columns, _AHEAD))
+        done = 0
+        with progress.part(0, _COLUMN_SHARE):
+            owners = (n for n in cleaned for _ in kept[n])
+            for n, (prof, found, meta) in zip(owners, parallel_map(_analyze_column, tasks, workers, pool)):
+                columns[n].append(prof)
+                column_meta[(n, prof["name"])] = meta
+                if meta["code_like"]:
+                    code_like[n].add(prof["name"])
+                column_findings[n].extend(found)
+                done += 1
+                progress.report(done / total_columns, f'Sheet "{n}": checked column {done:,} of {total_columns:,}',
+                                min(total_columns, done + _AHEAD) / total_columns, per_column * _AHEAD)
+        with progress.part(_COLUMN_SHARE, 1):
+            # one sheet gains nothing from a worker: sending it there would only copy it
+            sheet_workers = workers if len(cleaned) > 1 else 1
+            sheet_tasks = ((n, df, code_like[n]) for n, df in cleaned.items())
+            finished = 0
+            progress.report(0, "Looking for duplicates and comparing columns", 1,
+                            cells * (_SECONDS_AFTER + _SECONDS_RELATIONS + _SECONDS_BEFORE) / speed)
+            for n, result in zip(cleaned, parallel_map(_sheet_checks, sheet_tasks, sheet_workers, pool)):
+                checks[n] = result
+                finished += 1
+                progress.report(finished / len(cleaned), f'Sheet "{n}": duplicates and relations checked', 1,
+                                cells * (_SECONDS_AFTER + _SECONDS_RELATIONS + _SECONDS_BEFORE) / speed
+                                * (len(cleaned) - finished) / len(cleaned))
+
     sheets: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
-    start = _READ_SHARE
     for n, df in cleaned.items():
-        end = start + (1 - _READ_SHARE) * df.size / cells
-        with progress.part(start, end):
-            sheet, sheet_findings = _profile_sheet(n, df, sheet_metadata.get(n, {}), column_meta)
-        start = end
+        sheet, sheet_findings = _sheet_result(n, df, sheet_metadata.get(n, {}), columns[n],
+                                              column_findings[n], checks[n])
         sheet["label_row_skipped"] = n in label_rows
         sheets.append(sheet)
         findings.extend(sheet_findings)

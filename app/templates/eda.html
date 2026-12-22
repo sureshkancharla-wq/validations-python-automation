@@ -245,6 +245,7 @@
     <a href="/" class="nav-page-tab">Data Validation</a>
     <a href="/sap-rules" class="nav-page-tab">SAP Rules</a>
     <a href="/data-profiling" class="nav-page-tab active">Data Profiling</a>
+    <a href="/normalize" class="nav-page-tab">Normalize</a>
     <a href="/excel-to-postgres" class="nav-page-tab">Excel → PostgreSQL</a>
     <a href="/validate" class="nav-page-tab">Run Validation</a>
   </nav>
@@ -391,6 +392,26 @@
             </table>
           </div>
           <div class="muted" id="ct-empty" style="padding:.5rem 0"></div>
+        </details>
+        <details class="ct-box" id="fm-box" ontoggle="if (this.open) loadMeaningTable()">
+          <summary><b>Field meanings</b> <span class="muted" id="fm-summary">— SAP meaning of every field of your files, used in the Field Summary</span></summary>
+          <p class="muted" style="margin:.4rem 0">Every column of a profiled file is added here. Known SAP fields come from the built-in list;
+            the others are looked up once by the AI (only the field and sheet names are sent) and marked AI. Click ✎ to correct a meaning;
+            yours is never overwritten.</p>
+          <div class="pc-run">
+            <input type="search" id="fm-search" placeholder="Search field or meaning…" oninput="renderMeaningTable()" aria-label="Search field meanings" style="width:16rem" />
+            <select id="fm-source" onchange="renderMeaningTable()" aria-label="Meaning source">
+              <option value="">All sources</option><option value="ai">AI</option><option value="user">Typed by you</option>
+              <option value="builtin">Built-in</option><option value="checked">Checked</option><option value="blank">No meaning yet</option>
+            </select>
+          </div>
+          <div class="tbl-wrap" style="max-height:40vh">
+            <table>
+              <thead><tr><th>Field</th><th>SAP table</th><th>Technical name</th><th>Meaning</th><th>Source</th><th></th></tr></thead>
+              <tbody id="fm-body"></tbody>
+            </table>
+          </div>
+          <div class="muted" id="fm-empty" style="padding:.5rem 0"></div>
         </details>
         <div class="progress hide" id="pc-progress"></div>
         <div id="pc-notes"></div>
@@ -1248,8 +1269,35 @@ async function deleteConfigTable(id, name) {
   } catch (e) { toast('Could not remove: ' + e.message, 'error'); }
 }
 
+// ── Field meanings table ────────────────────────────────────────────
+const FM = { rows: [] };
+const FM_SOURCE = { ai: 'AI', user: 'Typed by you', builtin: 'Built-in', checked: 'Checked' };
+async function loadMeaningTable() {
+  try {
+    FM.rows = (await (await fetch('/eda/field-meanings')).json()).data || [];
+  } catch (_) { FM.rows = []; }
+  renderMeaningTable();
+}
+function renderMeaningTable() {
+  const q = document.getElementById('fm-search').value.trim().toLowerCase(), src = document.getElementById('fm-source').value;
+  const shown = FM.rows.filter(r => (!q || `${r.column_name} ${r.technical_name} ${r.table_name} ${r.meaning}`.toLowerCase().includes(q))
+    && (!src || (src === 'blank' ? !r.meaning : r.source === src && r.meaning)));
+  const named = FM.rows.filter(r => r.meaning).length;
+  document.getElementById('fm-summary').textContent = ` — ${fmt(FM.rows.length)} fields, ${fmt(named)} with a meaning`;
+  document.getElementById('fm-body').innerHTML = shown.slice(0, 2000).map(r => `<tr>
+      <td class="col-name">${esc(r.column_name)}</td><td>${esc(r.table_name)}</td><td class="mono">${esc(r.technical_name)}</td>
+      <td>${r.meaning ? esc(r.meaning) : '<span class="muted">Unknown</span>'}</td>
+      <td>${r.meaning ? esc(FM_SOURCE[r.source] || r.source) : '—'}</td>
+      <td><button class="fc-edit" style="opacity:1" title="Correct the meaning of ${esc(r.column_name)}" onclick="editMeaning(${JSON.stringify(String(r.column_name)).replace(/"/g, '&quot;')})">✎</button></td>
+    </tr>`).join('');
+  document.getElementById('fm-empty').textContent = !FM.rows.length ? 'No fields yet: profile a file to add its fields.'
+    : !shown.length ? 'No fields match.' : shown.length > 2000 ? `Showing 2,000 of ${fmt(shown.length)}; search to narrow down.` : '';
+}
+
 async function editMeaning(field) {
-  const now = (PC.run?.summary.fields || []).find(f => String(f.field) === field)?.meaning || '';
+  const keyOf = t => String(t).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const now = (PC.run?.summary.fields || []).find(f => String(f.field) === field)?.meaning
+    || FM.rows.find(r => keyOf(r.column_name) === keyOf(field))?.meaning || '';
   const typed = prompt(`SAP meaning of "${field}" (for example "MARA-VPSTA: Maintenance status"). It is used for this field in every file.`, now);
   if (typed === null) return;
   try {
@@ -1258,7 +1306,8 @@ async function editMeaning(field) {
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.status);
     (PC.run?.summary.fields || []).forEach(f => { if (String(f.field).toUpperCase().replace(/[^A-Z0-9]/g, '') === field.toUpperCase().replace(/[^A-Z0-9]/g, '')) f.meaning = data.data.text; });
-    renderFieldCounts();
+    if (PC.run) renderFieldCounts();
+    if (FM.rows.length) loadMeaningTable();
     toast('Meaning saved.', 'success');
   } catch (e) { toast('Could not save the meaning: ' + e.message, 'error'); }
 }
@@ -1431,6 +1480,9 @@ function sendToRules() {
   } catch (_) {}
   loadHistory();
   loadConfigTables();
+  // /data-profiling?profile=<id> opens that profile, e.g. a file just made on the Normalize page
+  const wantedProfile = new URLSearchParams(location.search).get('profile');
+  if (wantedProfile) openHistory(wantedProfile);
   try {
     const r = await (await fetch('/rules/domains?' + PQ)).json();
     const sel = document.getElementById('domain'), runner = document.getElementById('pc-domain');

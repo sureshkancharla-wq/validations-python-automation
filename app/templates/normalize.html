@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Normalize — SAP Data Validation</title>
+  <style>
+    :root {
+      --sap-blue: #0854A0; --sap-blue-dark: #063b75; --sap-blue-pale: #e8f1fb;
+      --success: #107E3E; --success-pale: #e6f4ec;
+      --warning: #DF6E0C; --warning-pale: #fdf1e5;
+      --danger: #B00020; --danger-pale: #fbe8eb;
+      --bg: #F5F6F7; --surface: #fff; --border: #D1D5DB; --border-light: #E9ECEF;
+      --text: #1D2D3E; --text-muted: #556B82;
+      --radius: 8px; --radius-lg: 12px;
+      --shadow: 0 1px 4px rgba(0,0,0,.08), 0 2px 12px rgba(0,0,0,.06);
+      --font: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --mono: 'Cascadia Code', 'Consolas', monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--font); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+    #navbar {
+      height: 56px; background: var(--sap-blue); color: #fff;
+      display: flex; align-items: center; gap: 1rem; padding: 0 1rem;
+      box-shadow: 0 2px 8px rgba(0,0,0,.2); position: sticky; top: 0; z-index: 50;
+    }
+    .nav-brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; white-space: nowrap; }
+    .nav-divider { width: 1px; height: 24px; background: rgba(255,255,255,.2); }
+    .nav-page-tabs { display: flex; align-self: stretch; }
+    .nav-page-tab {
+      display: flex; align-items: center; gap: .32rem; padding: 0 .85rem;
+      font-size: .82rem; font-weight: 500; color: rgba(255,255,255,.55); text-decoration: none;
+      border-bottom: 2.5px solid transparent; white-space: nowrap;
+    }
+    .nav-page-tab.active { color: #fff; border-bottom-color: #fff; }
+    .nav-page-tab:hover:not(.active) { color: rgba(255,255,255,.85); }
+    .project-chip { font-size: .72rem; font-weight: 600; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.25); border-radius: 20px; padding: .2rem .65rem; }
+
+    main { max-width: 1300px; margin: 0 auto; padding: 1.25rem; display: flex; flex-direction: column; gap: 1rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+    .card-head { display: flex; align-items: center; gap: .5rem; padding: .8rem 1rem; border-bottom: 1px solid var(--border-light); flex-wrap: wrap; }
+    .card-head h3 { font-size: .95rem; font-weight: 700; }
+    .card-body { padding: 1rem; }
+    .muted { color: var(--text-muted); font-size: .8rem; }
+    .hide { display: none !important; }
+
+    .btn {
+      display: inline-flex; align-items: center; gap: .35rem; border-radius: var(--radius);
+      padding: .45rem 1rem; font-size: .84rem; font-weight: 600; cursor: pointer; border: 1px solid transparent;
+      font-family: var(--font); transition: all .15s; text-decoration: none;
+    }
+    .btn-primary { background: var(--sap-blue); color: #fff; }
+    .btn-primary:hover { background: var(--sap-blue-dark); }
+    .btn-secondary { background: var(--surface); color: var(--sap-blue); border-color: var(--sap-blue); }
+    .btn-secondary:hover { background: var(--sap-blue-pale); }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .spin { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .file-list { display: flex; flex-direction: column; gap: .4rem; max-height: 300px; overflow: auto; }
+    .file-item { display: flex; align-items: center; gap: .65rem; padding: .55rem .75rem; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+    .file-item:hover { background: #f8fafc; }
+    .file-item.selected { border-color: var(--sap-blue); background: var(--sap-blue-pale); }
+    .file-item .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file-item .meta { margin-left: auto; white-space: nowrap; }
+    .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: .6rem 1.5rem; margin: 1rem 0; }
+    .options label { display: flex; gap: .5rem; align-items: flex-start; font-size: .85rem; cursor: pointer; }
+    .options label input[type=checkbox] { margin-top: .25rem; }
+    .options .hint { display: block; color: var(--text-muted); font-size: .76rem; }
+    .keep { display: flex; flex-direction: column; gap: .3rem; grid-column: 1 / -1; font-size: .85rem; }
+    .keep input { padding: .45rem .6rem; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; }
+    .actions { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+
+    .progress { margin: .75rem 0; }
+    .progress-track { height: 10px; border-radius: 5px; background: #E4EAF1; overflow: hidden; }
+    .progress-fill { height: 100%; width: 0; border-radius: 5px; background: var(--sap-blue); transition: width .3s linear; }
+    .progress-text { display: flex; justify-content: space-between; gap: 1rem; margin-top: .35rem; }
+
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem; margin-bottom: 1rem; }
+    .stat { border: 1px solid var(--border-light); border-radius: var(--radius); padding: .6rem .75rem; background: #fafbfc; }
+    .stat b { display: block; font-size: 1.25rem; }
+    .stat span { color: var(--text-muted); font-size: .76rem; }
+    .tbl-wrap { overflow: auto; max-height: 55vh; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+    thead th {
+      position: sticky; top: 0; z-index: 1; background: var(--sap-blue); color: #fff;
+      font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+      padding: .5rem .55rem; text-align: left; white-space: nowrap;
+    }
+    tbody td { padding: .4rem .55rem; border-bottom: 1px solid var(--border-light); }
+    tbody tr:nth-child(even) td { background: #fafbfc; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .col-name { font-weight: 600; white-space: nowrap; }
+    .filters { display: flex; gap: .6rem; margin-bottom: .6rem; flex-wrap: wrap; }
+    .filters input, .filters select { padding: .4rem .6rem; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; font-size: .82rem; }
+    .done-banner { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; padding: .75rem 1rem; border-radius: var(--radius);
+      background: var(--success-pale); border: 1px solid #b7dfc6; margin-bottom: 1rem; }
+    #toast { position: fixed; bottom: 1.25rem; right: 1.25rem; display: flex; flex-direction: column; gap: .5rem; z-index: 999; }
+    .toast { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--sap-blue); border-radius: var(--radius); padding: .65rem .9rem; font-size: .82rem; box-shadow: var(--shadow); }
+    .toast.error { border-left-color: var(--danger); }
+    .toast.success { border-left-color: var(--success); }
+  </style>
+</head>
+<body>
+<header id="navbar">
+  <div class="nav-brand">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+    Normalize
+  </div>
+  <div class="nav-divider"></div>
+  <nav class="nav-page-tabs">
+    <a href="/" class="nav-page-tab">Data Validation</a>
+    <a href="/sap-rules" class="nav-page-tab">SAP Rules</a>
+    <a href="/data-profiling" class="nav-page-tab">Data Profiling</a>
+    <a href="/normalize" class="nav-page-tab active">Normalize</a>
+    <a href="/excel-to-postgres" class="nav-page-tab">Excel → PostgreSQL</a>
+    <a href="/validate" class="nav-page-tab">Run Validation</a>
+  </nav>
+  <div class="nav-divider"></div>
+  <span class="project-chip" id="project-chip" title="Active project (switch it on the SAP Rules page)">Project: …</span>
+</header>
+
+<main>
+  <section class="card">
+    <div class="card-head">
+      <h3>Normalize a file</h3>
+      <span class="muted">— empty, space-only and only-zero values (0, 000, 0.00, -0) become real blanks; nothing else changes</span>
+    </div>
+    <div class="card-body">
+      <p class="muted" style="margin-bottom:.6rem">Pick a file you profiled on the Data Profiling page. Its saved copy is used, so nothing is uploaded again.
+        The result is saved as a new file, <code>&lt;name&gt;_normalized.xlsx</code>, and profiled, so it opens in Data Profiling like any other file.</p>
+      <div class="file-list" id="file-list"><span class="muted">Loading files…</span></div>
+
+      <div class="options">
+        <label><input type="checkbox" id="opt-zeros" checked />
+          <span>Blank values that are only zeros<span class="hint">0, 000, 0.0, 0,00, -0 as text or number. Untick to only clean empty and space-only values.</span></span></label>
+        <label><input type="checkbox" id="opt-rows" checked />
+          <span>Remove rows that end up completely empty<span class="hint">A row whose every value was empty or zero.</span></span></label>
+        <label><input type="checkbox" id="opt-cols" />
+          <span>Remove columns that end up completely empty<span class="hint">Off by default: SAP load templates usually need every column.</span></span></label>
+        <div class="keep">
+          <label for="opt-keep" style="cursor:default">Keep zeros in these columns <span class="muted">(where 0 is a real value, e.g. quantities; comma separated)</span></label>
+          <input id="opt-keep" list="column-names" placeholder="e.g. BRGEW, NTGEW, VOLUM" autocomplete="off" />
+          <datalist id="column-names"></datalist>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button class="btn btn-primary" id="run-btn" onclick="runNormalize()" disabled>Normalize</button>
+        <span class="muted" id="run-status">Select a file first.</span>
+      </div>
+      <div class="progress hide" id="progress"></div>
+    </div>
+  </section>
+
+  <section class="card hide" id="result-card">
+    <div class="card-head">
+      <h3>Result</h3>
+      <span class="muted" id="result-subtitle"></span>
+    </div>
+    <div class="card-body">
+      <div class="done-banner" id="done-banner"></div>
+      <div class="stats" id="stats"></div>
+      <div class="filters">
+        <input type="search" id="col-search" placeholder="Search column…" oninput="renderColumns()" aria-label="Search columns" />
+        <select id="col-show" onchange="renderColumns()" aria-label="Which columns">
+          <option value="changed">Columns with changes</option>
+          <option value="">All columns</option>
+          <option value="kept">Columns where zeros were kept</option>
+        </select>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Sheet</th><th>Column</th><th class="num">Empty / spaces → blank</th><th class="num">Only zeros → blank</th><th class="num">Total blanked</th><th>Note</th></tr></thead>
+          <tbody id="col-body"></tbody>
+        </table>
+      </div>
+      <div class="muted" id="col-empty" style="padding:.5rem 0"></div>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
+let PQ = 'project_id=' + encodeURIComponent(PROJECT_ID);
+const N = { files: [], selected: null, result: null };
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+function toast(msg, type = 'info') {
+  const t = document.createElement('div');
+  t.className = `toast ${type}`; t.textContent = msg;
+  document.getElementById('toast').appendChild(t);
+  setTimeout(() => t.remove(), 4000);
+}
+const fmt = n => Number(n).toLocaleString();
+
+async function loadFiles() {
+  const list = document.getElementById('file-list');
+  try {
+    N.files = (await (await fetch('/eda/history?' + PQ)).json()).data || [];
+  } catch (_) { N.files = []; }
+  if (!N.files.length) {
+    list.innerHTML = '<span class="muted">No profiled files in this project yet. Profile a file on the <a href="/data-profiling">Data Profiling</a> page first.</span>';
+    return;
+  }
+  const wanted = new URLSearchParams(location.search).get('profile');
+  list.innerHTML = N.files.map(f => `<div class="file-item" role="button" tabindex="0" data-id="${esc(f.profile_id)}"
+      onclick="selectFile('${esc(f.profile_id)}')" onkeydown="if(event.key==='Enter')selectFile('${esc(f.profile_id)}')">
+      <span class="name" title="${esc(f.filename)}">${esc(f.filename)}</span>
+      <span class="muted meta">${fmt(f.sheet_count)} sheet${f.sheet_count !== 1 ? 's' : ''} · ${fmt(f.total_rows)} rows · ${fmt(f.total_columns)} cols · ${new Date(f.created_at).toLocaleString()}</span>
+    </div>`).join('');
+  const first = N.files.find(f => f.profile_id === wanted) || N.files[0];
+  selectFile(first.profile_id);
+}
+
+async function selectFile(id) {
+  N.selected = N.files.find(f => f.profile_id === id);
+  document.querySelectorAll('.file-item').forEach(el => el.classList.toggle('selected', el.dataset.id === id));
+  document.getElementById('run-btn').disabled = !N.selected;
+  document.getElementById('run-status').textContent = N.selected
+    ? `${N.selected.filename} · uses the saved copy` : 'Select a file first.';
+  // column names of the file, offered in "keep zeros in these columns"
+  try {
+    const data = await (await fetch(`/eda/history/${encodeURIComponent(id)}?${PQ}`)).json();
+    if (N.selected?.profile_id !== id) return;
+    const names = [...new Set((data.data?.sheets || []).flatMap(s => s.columns.map(c => c.name)))];
+    document.getElementById('column-names').innerHTML = names.map(n => `<option value="${esc(n)}"></option>`).join('');
+  } catch (_) {}
+}
+
+function startProgress(job) {
+  const box = document.getElementById('progress'), started = performance.now();
+  box.innerHTML = `<div class="progress-track" role="progressbar" aria-label="Normalize progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill"></div></div>
+    <div class="progress-text muted"><span class="progress-message">Starting</span><span class="progress-numbers"></span></div>`;
+  const el = n => box.querySelector('.progress-' + n);
+  let step = { done: 0, until: 0, seconds: 0, message: 'Starting' }, since = started, shown = 0, running = true;
+  const clock = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+  function draw() {
+    const part = step.seconds ? 1 - Math.exp(-2 * (performance.now() - since) / 1000 / step.seconds) : 0;
+    shown = Math.max(shown, step.done + (step.until - step.done) * part);
+    const percent = Math.min(99, Math.floor(shown * 100));
+    el('fill').style.width = `${Math.min(99, shown * 100)}%`;
+    el('track').setAttribute('aria-valuenow', percent);
+    el('message').textContent = step.message;
+    el('numbers').textContent = `${percent}% · ${clock(performance.now() - started)}`;
+  }
+  (async () => {
+    while (running) {
+      await new Promise(r => setTimeout(r, 700));
+      try {
+        const p = (await (await fetch(`/eda/progress/${job}`)).json()).data;
+        if (p && running) {
+          if (p.message !== step.message || p.done !== step.done) since = performance.now();
+          step = p; draw();
+        }
+      } catch (_) { /* busy server: keep the last step */ }
+    }
+  })();
+  box.classList.remove('hide');
+  const timer = setInterval(draw, 300);
+  return { stop() { running = false; clearInterval(timer); box.classList.add('hide'); } };
+}
+
+async function runNormalize() {
+  if (!N.selected) return;
+  const btn = document.getElementById('run-btn');
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Normalizing…';
+  const job = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const progress = startProgress(job);
+  const keep = document.getElementById('opt-keep').value.split(',').map(s => s.trim()).filter(Boolean);
+  try {
+    const fd = new FormData();
+    fd.append('project_id', PROJECT_ID);
+    fd.append('zeros', document.getElementById('opt-zeros').checked);
+    fd.append('drop_empty_rows', document.getElementById('opt-rows').checked);
+    fd.append('drop_empty_columns', document.getElementById('opt-cols').checked);
+    fd.append('keep_zero_columns', JSON.stringify(keep));
+    fd.append('job', job);
+    const r = await fetch(`/eda/history/${encodeURIComponent(N.selected.profile_id)}/normalize`, { method: 'POST', body: fd });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((typeof data.detail === 'string' && data.detail) || data.message || `HTTP ${r.status}`);
+    N.result = data.data;
+    renderResult();
+    toast('Normalized file saved and profiled.', 'success');
+    loadFiles();
+  } catch (e) {
+    toast('Could not normalize: ' + e.message, 'error');
+  } finally {
+    progress.stop();
+    btn.disabled = false; btn.textContent = 'Normalize';
+  }
+}
+
+function renderResult() {
+  const res = N.result, h = res.history, sheets = res.report;
+  const sum = k => sheets.reduce((a, s) => a + s.columns.reduce((b, c) => b + c[k], 0), 0);
+  const removedRows = sheets.reduce((a, s) => a + s.rows - s.rows_after, 0);
+  const removedCols = sheets.reduce((a, s) => a + s.removed_columns.length, 0);
+  document.getElementById('result-card').classList.remove('hide');
+  document.getElementById('result-subtitle').textContent = `— from ${res.source.filename}`;
+  document.getElementById('done-banner').innerHTML = `
+    <span>Saved as <b>${esc(h.filename)}</b> and profiled: ${fmt(h.total_rows)} rows, ${fmt(h.total_columns)} columns.</span>
+    <a class="btn btn-primary" href="/data-profiling?profile=${encodeURIComponent(h.profile_id)}">Open in Data Profiling →</a>
+    <a class="btn btn-secondary" href="/eda/history/${encodeURIComponent(h.profile_id)}/file?${PQ}">&#8681; Download normalized file</a>`;
+  const stats = [
+    [sum('empty') + sum('zero'), 'values turned into blanks'],
+    [sum('empty'), 'empty or space-only'],
+    [sum('zero'), 'only zeros'],
+    [removedRows, 'empty rows removed'],
+    [removedCols, 'empty columns removed'],
+  ];
+  document.getElementById('stats').innerHTML = stats.map(([n, l]) => `<div class="stat"><b>${fmt(n)}</b><span>${l}</span></div>`).join('');
+  renderColumns();
+  document.getElementById('result-card').scrollIntoView({ behavior: 'smooth' });
+}
+
+function renderColumns() {
+  if (!N.result) return;
+  const q = document.getElementById('col-search').value.trim().toLowerCase(), show = document.getElementById('col-show').value;
+  const rows = N.result.report.flatMap(s => s.columns.map(c => ({ ...c, sheet: s.sheet,
+    removed: s.removed_columns.includes(c.column) })))
+    .filter(c => (!q || c.column.toLowerCase().includes(q)) &&
+      (!show || (show === 'changed' && (c.empty || c.zero || c.removed)) || (show === 'kept' && c.zeros_kept)))
+    .sort((a, b) => (b.empty + b.zero) - (a.empty + a.zero));
+  document.getElementById('col-body').innerHTML = rows.map(c => `<tr>
+      <td>${esc(c.sheet)}</td><td class="col-name">${esc(c.column)}</td>
+      <td class="num">${fmt(c.empty)}</td><td class="num">${c.zeros_kept ? '<span class="muted">kept</span>' : fmt(c.zero)}</td>
+      <td class="num"><b>${fmt(c.empty + c.zero)}</b></td>
+      <td>${c.removed ? 'Column removed (empty)' : c.zeros_kept ? 'Zeros kept' : ''}</td></tr>`).join('');
+  document.getElementById('col-empty').textContent = rows.length ? '' : (show === 'changed' ? 'No column had empty or zero-only values.' : 'No columns match.');
+}
+
+(async () => {
+  try {
+    const projects = (await (await fetch('/rules/projects')).json()).data || [];
+    const p = projects.find(x => x.project_id === PROJECT_ID) || projects[0];
+    if (p && p.project_id !== PROJECT_ID) {
+      PROJECT_ID = p.project_id;
+      PQ = 'project_id=' + encodeURIComponent(PROJECT_ID);
+      localStorage.setItem('sapActiveProject', PROJECT_ID);
+    }
+    document.getElementById('project-chip').textContent = 'Project: ' + (p?.name || '—');
+  } catch (_) {}
+  loadFiles();
+})();
+</script>
+</body>
+</html>

@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from datetime import datetime
 from urllib.parse import quote
 
@@ -16,7 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from app.config import MAX_UPLOAD_BYTES
 from app.routers.rules import _extract_excel_metadata, _resolve_project
 from app.services import (
-    ai, config_tables, eda_store, field_meanings, frame_cache, precheck_service, precheck_store, progress,
+    ai, config_tables, eda_store, field_meanings, frame_cache, normalize, precheck_service, precheck_store, progress,
 )
 from app.services.eda_service import (
     PROMPT_CHAR_LIMIT,
@@ -68,6 +69,7 @@ def _run_profile(content: bytes, filename: str) -> dict:
 
 @router.post("/profile")
 async def profile_upload(
+    background: BackgroundTasks,
     file: UploadFile = File(...), project_id: str = Form(""), job: str = Form("", max_length=64),
 ) -> JSONResponse:
     """Profile every sheet/column of an uploaded Excel or CSV file and save it to the project's history.
@@ -75,7 +77,11 @@ async def profile_upload(
     `job` is an id chosen by the page, which can then follow the work at /eda/progress/{job}.
     """
     with progress.track(job):
-        return await _profile_upload(file, project_id)
+        response = await _profile_upload(file, project_id)
+    # every column of the file goes into the field meanings table; unknown ones are looked up after the answer
+    profile = json.loads(response.body)["data"]
+    background.add_task(fill_field_meanings, field_meanings.profile_pairs(profile))
+    return response
 
 
 @router.get("/progress/{job}")
@@ -161,6 +167,92 @@ async def list_history(project_id: str = "") -> JSONResponse:
     return JSONResponse({"status": "success", "data": eda_store.list_profiles(project["project_id"])})
 
 
+@router.post("/history/{profile_id}/normalize")
+async def normalize_profile(
+    background: BackgroundTasks,
+    profile_id: str,
+    project_id: str = Form(""),
+    zeros: bool = Form(True),
+    keep_zero_columns: str = Form("", max_length=20_000),
+    drop_empty_rows: bool = Form(True),
+    drop_empty_columns: bool = Form(False),
+    job: str = Form("", max_length=64),
+) -> JSONResponse:
+    """Normalize the saved file of a profile (empty, space-only and zero-only values become blanks), save the result
+    as a new file and profile it, so it opens in Data Profiling. The page can follow the work at /eda/progress/{job}."""
+    try:
+        keep = json.loads(keep_zero_columns) if keep_zero_columns else []
+    except ValueError:
+        keep = None
+    if not (isinstance(keep, list) and all(isinstance(c, str) for c in keep)):
+        raise HTTPException(400, "keep_zero_columns must be a JSON list of column names.")
+    project = _resolve_project(project_id)
+    item = eda_store.get_profile(profile_id, project["project_id"])
+    if not item:
+        raise HTTPException(404, "Profile not found in this project.")
+    if not item["file_hash"]:
+        raise HTTPException(409, f"The file of this profile was not kept. Profile '{item['filename']}' again first.")
+
+    def work() -> tuple[dict, list, dict]:
+        filename = item["filename"]
+        is_csv = filename.lower().endswith(".csv")
+        progress.report(0, "Loading the saved file", 0.06, item["file_size"] / 2**20 * 0.06)
+        frames, labelled = eda_store.stored_parsed(item["file_hash"], filename)
+        progress.report(0.06, "Turning empty and zero-only values into blanks", 0.12,
+                        sum(df.size for df in frames.values()) * 2e-8)
+        new, report = normalize.normalize_frames(frames, zeros=zeros, keep_zero_columns=keep,
+                                                 drop_empty_rows=drop_empty_rows, drop_empty_columns=drop_empty_columns)
+        del frames
+        labels = (normalize.label_rows(eda_store.stored_content(item["file_hash"]), filename, labelled)
+                  if labelled else {})
+        stem = filename.rsplit(".", 1)[0]
+        out_name = f"{stem}_normalized{'.csv' if is_csv else '.xlsx'}"
+        progress.report(0.12, "Writing the normalized file", 0.5, normalize.estimate_seconds(new))
+        with progress.part(0.12, 0.5):
+            if is_csv:
+                content = normalize.to_csv(next(iter(new.values())), labels.get(next(iter(new)), None))
+            else:
+                content = normalize.to_xlsx(new, labels)
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise ValueError(f"The normalized file is larger than {MAX_UPLOAD_BYTES // 2**20} MB.")
+        # the parsed sheets are known already: profiling then does not read the new file again
+        suffix = "." + out_name.rpartition(".")[2]
+        frame_cache.cached(content, suffix, lambda: (normalize.reindexed(new, set(labels)), set(labels)))
+        del new
+        with progress.part(0.5, 1):
+            profile = _run_profile(content, out_name)
+            prompt = _prompt(profile)
+            progress.report(_SAVE_FROM, "Saving the file and results", 1, len(content) / 2**20 * _SAVE_SECONDS_PER_MB)
+            saved = eda_store.save_profile(project["project_id"], content, profile, prompt)
+        return saved, report, profile
+
+    try:
+        with progress.track(job):
+            saved, report, profile = await run_in_threadpool(work)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    background.add_task(fill_field_meanings, field_meanings.profile_pairs(profile))
+    return JSONResponse({"status": "success", "data": {"history": saved, "report": report,
+                                                         "source": {"profile_id": profile_id, "filename": item["filename"]}}})
+
+
+@router.get("/history/{profile_id}/file")
+async def download_profile_file(profile_id: str, project_id: str = "") -> Response:
+    """The saved file of a profile, e.g. a normalized file."""
+    project = _resolve_project(project_id)
+    item = eda_store.get_profile(profile_id, project["project_id"])
+    if not item:
+        raise HTTPException(404, "Profile not found in this project.")
+    if not item["file_hash"]:
+        raise HTTPException(409, "The file of this profile was not kept.")
+    content = await run_in_threadpool(eda_store.stored_content, item["file_hash"])
+    name = item["filename"]
+    if name.lower().endswith(".csv"):
+        return Response(content, media_type="text/csv",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+    return _excel_response(content, name)
+
+
 @router.get("/history/{profile_id}")
 async def get_history_item(profile_id: str, project_id: str = "") -> JSONResponse:
     project = _resolve_project(project_id)
@@ -182,6 +274,8 @@ def _saved_rules(run: dict | None, project_id: str) -> list[dict]:
 def _report(profile_id: str, project_id: str, profile: dict) -> bytes:
     """Generated once, then served from the database until the checks run again (or the saved rules change)."""
     run = precheck_store.get_run(profile_id, project_id, with_groups=True)
+    if run and _await_meanings(run):
+        run = precheck_store.get_run(profile_id, project_id, with_groups=True)
     library = _saved_rules(run, project_id)
     rules_state = hashlib.sha1(repr(sorted((r["rule_id"], str(r.get("updated_at"))) for r in library)).encode()).hexdigest()[:12]
     meanings = hashlib.sha1(repr([f.get("meaning") for f in (run or {}).get("summary", {}).get("fields", [])]).encode()).hexdigest()[:8]
@@ -256,6 +350,30 @@ async def run_prechecks(
         raise HTTPException(400, str(exc)) from exc
     _queue_meanings(background, run)
     return JSONResponse({"status": "success", "data": run})
+
+
+_MEANING_WAIT_SECONDS = 60
+
+
+def _await_meanings(run: dict) -> bool:
+    """Before a report is built, look up meanings of fields never asked about, waiting at most a minute.
+
+    Returns True when the look-up finished (here or in a background task that was already running), so the run is read
+    again. If the AI is slower, the report is built with what is stored; its cache key holds the meanings, so the next
+    download picks up the rest.
+    """
+    pairs = [(f["field"], f["sheet"]) for f in run["summary"].get("fields", []) if not f.get("meaning")]
+    if not pairs or not field_meanings.missing(c for c, _ in pairs):
+        return False
+    pool = ThreadPoolExecutor(max_workers=1)
+    job = pool.submit(fill_field_meanings, pairs)
+    pool.shutdown(wait=False)          # a slow answer finishes in the background and is stored then
+    try:
+        job.result(timeout=_MEANING_WAIT_SECONDS)
+        return True
+    except FuturesTimeout:
+        logger.info("field meanings still being looked up; report built without some of them")
+        return False
 
 
 def _queue_meanings(background: BackgroundTasks, run: dict | None) -> None:

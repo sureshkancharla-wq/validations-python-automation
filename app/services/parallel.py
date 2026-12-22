@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 from collections import deque
+from contextlib import contextmanager
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from typing import Any, Callable, Iterable, Iterator
@@ -31,28 +32,48 @@ def _free_gb() -> float | None:
         return None
 
 
-def worker_count(cells: int) -> int:
-    """Processes to use; 1 means run in this process. DATA_WORKERS overrides the automatic choice."""
+def worker_count(cells: int, min_cells: int = MIN_CELLS) -> int:
+    """Processes to use; 1 means run in this process. DATA_WORKERS overrides the automatic choice.
+
+    min_cells: below it the work is too short to pay for starting processes (depends on the cost per cell).
+    """
     override = os.getenv("DATA_WORKERS", "")
     if override.isdigit():
         return max(1, int(override))
-    if cells < MIN_CELLS:
+    if cells < min_cells:
         return 1
     free = _free_gb()
     by_memory = MAX_WORKERS if free is None else int(free / GB_PER_WORKER)
     return max(1, min(MAX_WORKERS, (os.cpu_count() or 2) - 1, by_memory))
 
 
-def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], workers: int) -> Iterator[Any]:
+@contextmanager
+def shared_pool(workers: int) -> Iterator[ProcessPoolExecutor | None]:
+    """One set of worker processes for several parallel_map calls, so they are started once (None: no workers)."""
+    if workers <= 1:
+        yield None
+        return
+    pool = ProcessPoolExecutor(max_workers=workers)
+    try:
+        yield pool
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], workers: int,
+                 pool: ProcessPoolExecutor | None = None) -> Iterator[Any]:
     """Yield fn(item) in order. Few items are in flight at once, so large inputs are not all copied.
 
     fn must be a module-level function. If worker processes cannot run, the work continues in this process.
+    `pool` reuses processes from shared_pool; it is left running for the next call.
     """
+    own = pool is None
     if workers <= 1:
         yield from map(fn, items)
         return
     source, pending = iter(items), deque()   # (item, future or None)
-    pool: ProcessPoolExecutor | None = ProcessPoolExecutor(max_workers=workers)
+    if own:
+        pool = ProcessPoolExecutor(max_workers=workers)
     try:
         while True:
             while len(pending) < workers + 1:
@@ -64,7 +85,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], workers: int) -
                 if pool is not None:
                     try:
                         future = pool.submit(fn, item)
-                    except (BrokenProcessPool, OSError):
+                    except (BrokenProcessPool, OSError, RuntimeError):   # RuntimeError: shared pool already shut down
                         pool = _give_up(pool)
                 pending.append((item, future))
             if not pending:
@@ -80,7 +101,7 @@ def parallel_map(fn: Callable[[Any], Any], items: Iterable[Any], workers: int) -
                 result = fn(item)
             yield result
     finally:
-        if pool is not None:
+        if pool is not None and own:
             pool.shutdown(wait=True, cancel_futures=True)
 
 

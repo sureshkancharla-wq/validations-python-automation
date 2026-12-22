@@ -53,6 +53,11 @@ async def data_profiling_page():
     return (TEMPLATES_DIR / "eda.html").read_text(encoding="utf-8")
 
 
+@app.get("/normalize", response_class=HTMLResponse)
+async def normalize_page():
+    return (TEMPLATES_DIR / "normalize.html").read_text(encoding="utf-8")
+
+
 @app.get("/excel-to-postgres", response_class=HTMLResponse)
 async def excel_to_postgres_page():
     return (TEMPLATES_DIR / "pgload.html").read_text(encoding="utf-8")

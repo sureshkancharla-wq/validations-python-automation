@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterable
 from psycopg2.extras import RealDictCursor
 
 from app.services import sap_fields
-from app.services.precheck_core import norm
+from app.services.precheck_core import FIELD_ALIASES, norm
 from app.services.rules_service import _conn
 
 logger = logging.getLogger(__name__)
@@ -52,8 +52,23 @@ def _ensure_table(cur: Any) -> None:
     global _ready
     if not _ready:
         cur.execute(_DDL)
+        _seed_builtin(cur)
         cur.connection.commit()        # also when the caller only reads, so the table is not rolled back
         _ready = True
+
+
+def _seed_builtin(cur: Any) -> None:
+    """The built-in SAP field list, copied into the table so it holds every known field; kept up to date on start."""
+    rows = []
+    for name, field in sap_fields.FIELDS.items():
+        for column in {name, *FIELD_ALIASES.get(name, ())}:
+            rows.append((key(column), column, name, field.table, field.label))
+    cur.executemany(
+        """INSERT INTO sap_field_meanings (field_key, column_name, technical_name, table_name, meaning, source)
+           VALUES (%s, %s, %s, %s, %s, 'builtin')
+           ON CONFLICT (field_key) DO UPDATE SET technical_name = EXCLUDED.technical_name, table_name = EXCLUDED.table_name,
+               meaning = EXCLUDED.meaning, updated_at = NOW()
+           WHERE sap_field_meanings.source = 'builtin'""", rows)
 
 
 def key(column: str) -> str:
@@ -67,12 +82,13 @@ def _builtin(column: str) -> str:
 
 
 def text(row: dict[str, Any] | None) -> str:
-    """How a stored meaning is shown, e.g. 'MARA-VPSTA: Maintenance status of complete material'."""
+    """How a stored meaning is shown, e.g. 'MARA-VPSTA: Maintenance status of complete material (AI)'."""
     if not row or not row.get("meaning"):
         return ""
     tech, table = row.get("technical_name") or "", row.get("table_name") or ""
     where = f"{table}-{tech}" if table and tech else table or tech
-    return f"{where}: {row['meaning']}" if where else row["meaning"]
+    shown = f"{where}: {row['meaning']}" if where else row["meaning"]
+    return f"{shown} (AI)" if row.get("source") == "ai" else shown     # an AI answer: worth a check (✎ to correct)
 
 
 def load(columns: Iterable[str]) -> dict[str, dict[str, Any]]:
@@ -190,6 +206,12 @@ def set_user_meaning(column: str, meaning: str, table: str = "", technical_name:
         raise ValueError("A field name is needed.")
     save([{"column": column, "meaning": meaning, "table": table, "technical_name": technical_name}], source="user")
     return load([column]).get(key(column), {})
+
+
+def profile_pairs(profile: dict[str, Any]) -> list[tuple[str, str]]:
+    """(column, sheet) of every column of a profiled file."""
+    return [(str(c["name"]), str(s.get("name") or "")) for s in profile.get("sheets", []) for c in s.get("columns", [])
+            if str(c.get("name") or "").strip()]
 
 
 def list_all() -> list[dict[str, Any]]:
