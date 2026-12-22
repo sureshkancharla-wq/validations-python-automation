@@ -2275,6 +2275,8 @@ async function handleFeedback() {
 
 const FB_LABEL = { strike: 'Strike off', update: 'Update', create: 'Create', reactivate: 'Switch on', none: 'No change', skip: 'Skipped', heading: 'Field heading' };
 const feedbackPlans = {};
+// A kind the page has no label for (e.g. a newer server) shows its own name instead of breaking the plan.
+const fbLabel = k => FB_LABEL[k] || String(k || 'unknown');
 
 function renderFeedbackPlan(actions, counts) {
   const id = 'fb-' + Date.now();
@@ -2294,11 +2296,11 @@ function renderFeedbackPlan(actions, counts) {
   const rows = actions.map((a, i) => `<tr class="fb-row-${a.action}">
       <td>${doable(a) ? `<input type="checkbox" checked data-fb="${id}" data-i="${i}" aria-label="Apply line ${a.line}">` : ''}</td>
       <td class="fb-text">${line(a)}</td>
-      <td><span class="fb-act fb-${a.action}">${FB_LABEL[a.action]}</span></td>
+      <td><span class="fb-act fb-${escHtml(a.action)}">${escHtml(fbLabel(a.action))}</span></td>
       <td>${a.rule_id ? `<b>${escHtml(a.error_number || '')}</b> ${escHtml(a.rule_name)}` : (a.action === 'create' ? `<em>new</em>${a.field ? ` · ${escHtml(a.field)}` : ''}` : (a.field ? `<span class="muted">${escHtml(a.field)}</span>` : '—'))}</td>
       <td>${change(a)}${a.note ? `<div class="fb-note">${escHtml(a.note)}</div>` : ''}</td>
     </tr>`).join('');
-  const summary = Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${n} ${FB_LABEL[k].toLowerCase()}`).join(', ');
+  const summary = Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${n} ${fbLabel(k).toLowerCase()}`).join(', ');
   const n = actions.filter(doable).length;
   addAIMessageRaw(`I read <strong>${actions.length} line${actions.length !== 1 ? 's' : ''}</strong>: ${escHtml(summary)}. Nothing is saved yet:
     untick what you don't want, then apply.
