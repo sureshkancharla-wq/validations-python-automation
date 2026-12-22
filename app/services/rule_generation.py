@@ -54,7 +54,7 @@ CONDITION LANGUAGE. Use only these forms; anything else cannot be run:
   REGEX MATCH ^[A-Z0-9-]{1,40}$   (the pattern is part of the condition, starts with ^ and ends with $)
   UNIQUE                          UNIQUE (MATNR, WERKS)
   IS_VALID_DATE
-  EXISTS IN T006                  (reference table: runs once that table is a sheet of the file)
+  EXISTS IN T006                  (reference table: a sheet of the file or a config table of the project)
   NTGEW <= BRGEW                  other columns by name; also = <> < > >=
   IF NTGEW > 0 THEN GEWEI IS NOT NULL
   IF MTART = 'HALB' THEN LENGTH(MATNR) <= 18
@@ -226,19 +226,84 @@ def _identity(rule: dict[str, Any]) -> tuple[str, frozenset[str], str]:
     return norm(rule.get("sheet_name") or ""), frozenset(alias_names(field)), condition
 
 
-def merge(rules: list[dict[str, Any]], existing: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    """Rules without repeats, and how many were left out because the library already has them."""
-    saved = {_identity(r)[1:] for r in existing}
+class Merged(NamedTuple):
+    rules: list[dict[str, Any]]   # new rules, and changed versions of saved rules (marked with "updates")
+    known: int                    # left out: already saved and switched on
+    switched_off: int             # left out: the user switched the saved rule (or that kind of check) off
+    updates: int                  # rules that replace the condition of a saved rule
+
+
+def _check_kind(rule: dict[str, Any]) -> tuple[frozenset[str], str] | None:
+    """Field and kind of a simple check (allowed values, length, range, pattern, bound), so a new version of a saved
+    check can be recognised; None for combined or conditional checks."""
+    _, fields, condition = _identity(rule)
+    if not str(rule.get("field_name") or "").strip() or re.search(r"\b(?:AND|OR|IF|THEN)\b", condition, re.I):
+        return None
+    m = re.match(r"(NOT IN|IN|LENGTH|BETWEEN|REGEX|NOT NULL|IS_VALID_DATE|[<>])(?![A-Z_])", condition, re.I)
+    if not m:
+        return None
+    kind = m.group(1).upper()
+    if kind in "<>":
+        if not re.match(r"[<>]=?\s*-?\d", condition):
+            return None            # a comparison with another column
+        kind = "LOWER BOUND" if kind == ">" else "UPPER BOUND"
+    return fields, kind
+
+
+def merge(rules: list[dict[str, Any]], existing: list[dict[str, Any]]) -> Merged:
+    """Rules without repeats, measured against the library.
+
+    Saved rules the user switched off are never suggested again, nor other checks of the same kind on that field.
+    A check that differs from a saved one only in its values (e.g. a longer list of allowed values) becomes an update
+    of the saved rule instead of a second rule.
+    """
+    active = [r for r in existing if r.get("is_active", True)]
+    off = [r for r in existing if not r.get("is_active", True)]
+    exact_on, exact_off = {_identity(r)[1:] for r in active}, {_identity(r)[1:] for r in off}
+    kind_on: dict[Any, list[dict[str, Any]]] = {}
+    for r in active:
+        if (key := _check_kind(r)) and r.get("rule_id"):
+            kind_on.setdefault(key, []).append(r)
+    kind_off = {key for r in off if (key := _check_kind(r))}
     seen: set[Any] = set()
-    kept, known = [], 0
+    claimed: set[str] = set()
+    kept: list[dict[str, Any]] = []
+    known = switched_off = 0
     for rule in rules:
         identity = _identity(rule)
-        if identity[1:] in saved:
-            known += identity not in seen
-        elif identity not in seen:
-            kept.append(rule)
+        if identity in seen:
+            continue
         seen.add(identity)
-    return kept, known
+        key = _check_kind(rule)
+        if identity[1:] in exact_on:
+            known += 1
+            continue
+        targets = kind_on.get(key, []) if key else []
+        if identity[1:] in exact_off or (key in kind_off and not targets):
+            switched_off += 1
+            continue
+        if len(targets) == 1:
+            if targets[0]["rule_id"] in claimed:
+                continue           # one update per saved rule
+            old = targets[0]
+            claimed.add(old["rule_id"])
+            rule["updates"] = {"rule_id": old["rule_id"], "error_number": old.get("error_number") or "",
+                               "rule_name": old.get("rule_name") or "", "condition": old.get("condition") or ""}
+        kept.append(rule)
+    return Merged(kept, known, switched_off, sum("updates" in r for r in kept))
+
+
+def switched_off_note(existing: list[dict[str, Any]], columns: Iterable[str]) -> str:
+    """Tells the AI which saved checks on these columns the user switched off, so it does not bring them back."""
+    wanted = {a for c in columns for a in alias_names(c)}
+    off = [r for r in existing if not r.get("is_active", True)
+           and (not wanted or alias_names(r.get("field_name") or "") & wanted)]
+    if not off:
+        return ""
+    lines = "\n".join(f"- {r.get('field_name') or '(no field)'}: {r.get('rule_name')} | {r.get('condition') or ''}"
+                       for r in off[:40])
+    return ("\n\nSWITCHED OFF BY THE USER (not needed for this data). Do not return these checks again, neither reworded "
+            f"nor with other values:\n{lines}")
 
 
 def limit(rules: list[dict[str, Any]], count: int) -> list[dict[str, Any]]:
@@ -254,7 +319,13 @@ def number(rules: list[dict[str, Any]], domain: str, existing: list[dict[str, An
     """Consecutive error numbers that continue after those in the library."""
     prefix = _PREFIX.get(domain, "R")
     used = [int(m.group(1)) for r in existing if (m := re.fullmatch(rf"{prefix}-(\d{{1,6}})", r.get("error_number") or ""))]
-    for n, rule in enumerate(rules, start=max(used, default=0) + 1):
+    fresh = [r for r in rules if "updates" not in r]
+    for rule in rules:
+        if "updates" in rule and rule["updates"]["error_number"]:
+            rule["error_number"] = rule["updates"]["error_number"]     # an update keeps the saved rule's number
+        elif "updates" in rule:
+            fresh.append(rule)
+    for n, rule in enumerate(fresh, start=max(used, default=0) + 1):
         rule["error_number"] = f"{prefix}-{n:03d}"
 
 

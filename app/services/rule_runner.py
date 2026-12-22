@@ -3,7 +3,7 @@
 Supported conditions (case-insensitive, combinable with AND / OR / parentheses / IF … THEN …):
     NOT NULL · FIELD IS [NOT] NULL · LENGTH <= 40 · FIELD >= 0 · A = B · BETWEEN 0 AND 100
     [VALUE] IN ('A','B') · REGEX MATCH ^…$ · UNIQUE (A, B) · IS_VALID_DATE
-    EXISTS IN TABLE [(COLS)] [WHERE TABLE.X = Y AND …]   (TABLE must be a sheet of the same file)
+    EXISTS IN TABLE [(COLS)] [WHERE TABLE.X = Y AND …]   (TABLE: a sheet of the same file or a config table)
 
 Blank handling follows SQL: a comparison with a blank value is "unknown" and is not reported, so a
 blank only fails a rule that asks for a value. After THEN the requirement must be met, so there a
@@ -321,7 +321,7 @@ class ConditionEvaluator:
     def _column(self, name: str) -> pd.Series:
         qualifier, _, field = name.replace("-", ".").rpartition(".")
         if qualifier and norm(qualifier) not in (norm(self.table), norm(self.sheet)):
-            other = self.wb.find_sheet(qualifier)
+            other = self.wb.find_reference(qualifier)
             if other is None:
                 raise MissingData(f"Sheet {qualifier} is not in this file")
             if other != self.sheet:
@@ -366,9 +366,10 @@ class ConditionEvaluator:
                     self.pos += 1
                     continue
                 break
-        ref = self.wb.find_sheet(table)
+        ref = self.wb.find_reference(table)
         if ref is None:
-            raise MissingData(f"Reference table {table} is not in this file — add it as a sheet to run this rule")
+            raise MissingData(f"Reference table {table} is not in this file or the project's config tables — "
+                              "upload it under Config tables in Run checks to run this rule")
         if not covers_subject:
             ref_field = table_field or self.field
             if self.wb.find_column(ref, ref_field) is None:

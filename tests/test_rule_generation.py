@@ -81,7 +81,7 @@ class CleanUpTests(unittest.TestCase):
         rules = [g.clean_rule(r) for r in (
             _rule(), _rule(rule_name="Again", condition="FIELD1  length <= 4"), _rule(condition="NOT NULL"),
             _rule(condition="REGEX MATCH ^a$"), _rule(condition="REGEX MATCH ^A$"))]
-        kept, known = g.merge(rules, [{"field_name": "FIELD1", "condition": "FIELD1 IS NOT NULL"}])
+        kept, known, _, _ = g.merge(rules, [{"field_name": "FIELD1", "condition": "FIELD1 IS NOT NULL"}])
         self.assertEqual([r["condition"] for r in kept], ["LENGTH <= 4", "REGEX MATCH ^a$", "REGEX MATCH ^A$"])
         self.assertEqual(known, 1)
 

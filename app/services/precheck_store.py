@@ -8,7 +8,7 @@ from typing import Any, Iterable
 
 from psycopg2.extras import Json, RealDictCursor
 
-from app.services.precheck_core import rule_ref, summarize
+from app.services.precheck_core import field_ref, field_summary, rule_ref, summarize
 from app.services.rules_service import _conn, _row
 
 _RECORD_COLS = "check_key, bucket, sheet, row_no, object_key, material_type, value, detail"
@@ -27,6 +27,7 @@ def save_run(run_id: str, project_id: str, profile_id: str, options: dict[str, A
     """
     results: list[dict[str, Any]] = []
     groups: list[dict[str, Any]] = []
+    fields: list[dict[str, Any]] = []
     with _conn() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM precheck_runs WHERE profile_id = %s AND project_id = %s", (profile_id, project_id))
@@ -35,12 +36,14 @@ def save_run(run_id: str, project_id: str, profile_id: str, options: dict[str, A
             for part in parts:
                 results.extend(part.results)
                 groups.extend(part.groups)
+                fields.extend(part.fields)
                 with open(part.records_path, encoding="utf-8", newline="") as handle:
                     cur.copy_expert(f"COPY precheck_records (run_id, seq, {_RECORD_COLS}) FROM STDIN "
                                     "WITH (FORMAT csv, ENCODING 'UTF8')", handle, size=1 << 20)
                 os.unlink(part.records_path)
             cur.execute("UPDATE precheck_runs SET summary = %s, results = %s, dup_groups = %s WHERE run_id = %s",
-                        (_json(summarize(results)), _json(results), _json(groups), run_id))
+                        (_json({**summarize(results), "fields": field_summary(fields, results)}),
+                         _json(results), _json(groups), run_id))
         conn.commit()
 
 
@@ -58,6 +61,8 @@ def get_run(profile_id: str, project_id: str, with_groups: bool = False) -> dict
             run = _row(row)
             for result in run["results"]:
                 result["rule_ref"] = rule_ref(project_id, result)
+            for item in run["summary"].get("fields", []):
+                item["rule_ref"] = field_ref(project_id, run["options"].get("domain"), item["field"])
             return run
 
 

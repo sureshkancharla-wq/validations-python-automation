@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from app.main import app
-from app.services.precheck_core import rule_ref, same_field
+from app.services.precheck_core import rule_ref, same_field, summarize
 from app.utils.precheck_report_excel import add_precheck_sheets
 
 
@@ -39,17 +39,20 @@ class RuleLinkTests(unittest.TestCase):
         self.assertEqual([r["rule_id"] for r in data["data"]], [0])
 
     def test_links_in_the_report(self) -> None:
+        """Links stay inside the workbook: a pre-check opens the rules of its fields on the SAP Rules sheet."""
         book = Workbook()
-        results = [_result("precheck", "MAT_D002", rule_ref="http://host/sap-rules?a=1&b=2"),
-                   _result("rule", "rule:abc-1", rule_ref="http://host/sap-rules?rule=abc-1")]
-        add_precheck_sheets(book, {"results": results, "created_at": "2026-12-22T00:00"}, [], "f.xlsx", set())
-        for name, url in (("Material Pre-checks", results[0]["rule_ref"]), ("SAP Rules", results[1]["rule_ref"])):
-            sheet = book[name]
-            self.assertEqual([sheet.cell(4, c).value for c in (7, 8, 12, 13)],
-                             ["SAP Rules Link", "Severity", "Error Count", "Error %"])
-            self.assertEqual(sheet.cell(5, 7).hyperlink.target, url)
-            self.assertEqual((sheet.cell(5, 8).value, sheet.cell(5, 13).number_format), ("High", "0.0%"))
-
+        results = [_result("precheck", "MAT_D002"), _result("rule", "rule:abc-1", field="MAKTX2"),
+                   _result("rule", "rule:abc-2", field="MATNR")]
+        add_precheck_sheets(book, {"results": results, "summary": summarize(results), "created_at": "2026-12-22T00:00"},
+                            [], "f.xlsx", set())
+        checks, rules = book["Material Pre-checks"], book["SAP Rules"]
+        self.assertEqual([checks.cell(4, c).value for c in (7, 8, 12, 13)], ["SAP Rules Link", "Severity", "Error Count", "Error %"])
+        self.assertEqual([rules.cell(4, c).value for c in (7, 8, 12, 13)], ["Rules on Field", "Severity", "Error Count", "Error %"])
+        self.assertEqual([rules.cell(r, 5).value for r in (5, 6)], ["MAKTX2", "MATNR"])   # grouped by field
+        link = checks.cell(5, 7)
+        self.assertEqual((link.value, link.hyperlink.location, link.hyperlink.target),
+                         ("MAKTX2, MATNR: 2 rules", "'SAP Rules'!A5", None))     # several fields: one grouped link
+        self.assertEqual((checks.cell(5, 8).value, checks.cell(5, 13).number_format), ("High", "0.0%"))
 
 if __name__ == "__main__":
     unittest.main()

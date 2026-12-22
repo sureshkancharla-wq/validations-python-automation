@@ -305,10 +305,10 @@ class _MaterialChecks:
 
     def iso_unit(self, sheet: str, values: pd.Series, group: str) -> None:
         name = "Base unit has an ISO code in config table T006"
-        ref = self.wb.find_sheet("T006")
+        ref = self.wb.find_reference("T006")
         unit, iso = (self.wb.field(ref, "MSEHI"), self.wb.field(ref, "ISOCODE")) if ref else (None, None)
         if iso is None:
-            reason = "Sheet T006 has no ISOCODE column" if ref else "Add a sheet named T006 (MSEHI, ISOCODE) to the file"
+            reason = "Sheet T006 has no ISOCODE column" if ref else "Add a sheet named T006 (MSEHI, ISOCODE) to the file or upload T006 under Config tables"
             self.out.not_run("UOM_R001", name, "MEINS", reason, sheet=sheet, severity="high", group=group)
             return
         valid = set(iso) - {""}
@@ -318,10 +318,10 @@ class _MaterialChecks:
                        severity="high", group=group, fix="Map the unit to one with an ISO code in the target system")
 
     def config(self, check_id: str, name: str, field: str, sheet: str, values: pd.Series, table: str, group: str) -> None:
-        ref = self.wb.find_sheet(table)
+        ref = self.wb.find_reference(table)
         allowed = self.wb.field(ref, field) if ref else None
         if allowed is None:
-            reason = f"Sheet {table} has no {field} column" if ref else f"Add a sheet named {table} with column {field} to the file"
+            reason = f"Sheet {table} has no {field} column" if ref else f"Add a sheet named {table} with column {field} to the file or upload {table} under Config tables"
             self.out.not_run(check_id, name, field, reason, sheet=sheet, severity="high", group=group)
             return
         self.out.check(check_id, name, field, sheet, (values != "") & ~values.isin(set(allowed)), values,

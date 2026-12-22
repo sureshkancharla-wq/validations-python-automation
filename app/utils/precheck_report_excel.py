@@ -8,11 +8,13 @@ from typing import Any, Iterable
 import xlsxwriter
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-from openpyxl.styles import Font, PatternFill
+from openpyxl.styles import Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.hyperlink import Hyperlink
 from openpyxl.worksheet.worksheet import Worksheet
 
+from app.services.precheck_core import canonical_field, same_field
+from app.services.sap_fields import lookup as sap_field
 from app.utils.rules_excel import (
     _BRAND, _MUTED, _apply_severity, _page_setup, _safe_sheet_name, _style_body_cell, _write_header, _write_title,
 )
@@ -30,6 +32,59 @@ _RECORD_HEADERS = [("Check ID", 14), ("Check", 46), ("Field", 18), ("Severity", 
                    ("Material / Key", 24), ("Material Type", 14), ("Value", 42), ("Detail", 60)]
 
 Column = tuple[str, int, bool]  # header, width, centered
+_GROUP_TOP = Border(top=Side(style="medium", color=_BRAND))
+
+
+class RuleGroups:
+    """Where the rules of each field start on the SAP Rules sheet, so other sheets can link to them."""
+
+    def __init__(self, sheet: str, rules: list[dict[str, Any]]):
+        self.sheet = sheet
+        self.groups: dict[str, dict[str, Any]] = {}
+        self.position: dict[str, tuple[int, int]] = {}     # rule key -> (place in group, group size)
+        for row, r in enumerate(rules, start=_HEADER_ROW + 1):
+            group = self.groups.setdefault(canonical_field(r["field"] or ""), {"label": r["field"] or "", "row": row, "keys": []})
+            group["keys"].append(r["key"])
+        for group in self.groups.values():
+            for place, key in enumerate(group["keys"], start=1):
+                self.position[key] = (place, len(group["keys"]))
+
+    def starts(self) -> set[int]:
+        return {g["row"] for g in self.groups.values()}
+
+    def link(self, field: str) -> tuple[str, str | None]:
+        """Link text and target for the rules on a field, grouped when the field names several SAP fields."""
+        found = [g for g in self.groups.values() if g["label"] and same_field(field or "", g["label"])]
+        if not found:
+            return "No saved rule", None
+        found.sort(key=lambda g: g["row"])
+        count = sum(len(g["keys"]) for g in found)
+        names = ", ".join(dict.fromkeys(g["label"] for g in found))
+        return f"{names}: {count} rule{'s' if count != 1 else ''}", f"'{self.sheet}'!A{found[0]['row']}"
+
+
+def _rules_order(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rules of the same field next to each other: failed first within each field."""
+    order = {"failed": 0, "not_run": 1, "passed": 2, "info": 3}
+    return sorted(rules, key=lambda r: (canonical_field(r["field"] or "") == "", canonical_field(r["field"] or ""),
+                                        order[r["status"]], r["id"]))
+
+
+def library_results(rules: list[dict[str, Any]], reason: str) -> list[dict[str, Any]]:
+    """Saved rules shaped like rule results, for a report whose run did not include SAP rules."""
+    return [{"key": f"rule:{r['rule_id']}", "source": "rule", "kind": "check", "status": "not_run",
+             "id": r.get("error_number") or r["rule_name"], "group": r.get("domain") or "", "field": r.get("field_name") or "",
+             "name": r["rule_name"], "severity": (r.get("severity") or "medium").lower(), "sheet": r.get("sheet_name") or "",
+             "total": 0, "unique": 0, "error_count": 0, "by_type": [], "reason": reason, "fix": "",
+             "condition": r.get("condition") or ""} for r in rules]
+
+
+def _set_link(cell, target: str | None) -> None:
+    if target:
+        cell.hyperlink = Hyperlink(ref=cell.coordinate, location=target)
+        cell.font = Font(name="Calibri", size=10, color=_BRAND, underline="single")
+    else:
+        cell.font = Font(name="Calibri", size=10, italic=True, color=_MUTED)
 
 
 def clean_text(value: Any) -> Any:
@@ -72,20 +127,29 @@ def _link(cell, sheet: str, row: int) -> None:
 
 
 def _results_sheet(ws: Worksheet, title: str, subtitle: str, results: list[dict[str, Any]],
-                   first_rows: dict[str, tuple[str, int]], is_rules: bool) -> None:
+                   first_rows: dict[str, tuple[str, int]], is_rules: bool, groups: RuleGroups | None) -> None:
     columns: list[Column] = [
         ("S.No", 7, True), ("Status", 11, True), ("Check ID", 14, True), ("Domain" if is_rules else "Area", 24, False),
-        ("Field", 18, False), ("Check", 46, False), ("SAP Rules Link", 18, True), ("Severity", 11, True), ("Sheet", 14, False),
+        ("Field", 18, False), ("Check", 46, False), ("Rules on Field" if is_rules else "SAP Rules Link", 24, not is_rules),
+        ("Severity", 11, True), ("Sheet", 14, False),
         ("Total Records", 12, True), ("Unique Values", 12, True), ("Error Count", 12, True), ("Error %", 10, True),
         ("Errors by Material Type", 32, False), ("Note", 44, False),
     ]
     if is_rules:
         columns.append(("Condition", 50, False))
 
+    def rules_link(r: dict[str, Any]) -> str:
+        if not groups:
+            return "SAP rules not in this report"
+        if is_rules:
+            place, size = groups.position[r["key"]]
+            return f"{place} of {size}" + (f" on {r['field']}" if r["field"] else " without a field")
+        return groups.link(r["field"])[0]
+
     def values(i: int, r: dict[str, Any]) -> list[Any]:
         ran = r["status"] != "not_run"
         out = [i, _STATUS[r["status"]][0], r["id"], r["group"], r["field"], r["name"],
-               ("Open rule" if is_rules else "Open field rules") if r.get("rule_ref") else "", r["severity"].title(), r["sheet"],
+               rules_link(r), r["severity"].title(), r["sheet"],
                r["total"] if ran else None, r["unique"] if ran else None, r["error_count"] if ran else None,
                r["error_count"] / r["total"] if ran and r["total"] else None, _types_text(r),
                r["reason"] or (r["fix"] if r["status"] == "failed" else "")]
@@ -98,10 +162,11 @@ def _results_sheet(ws: Worksheet, title: str, subtitle: str, results: list[dict[
         _, fill, font = _STATUS[r["status"]]
         status = ws.cell(row=n, column=2)
         status.fill, status.font = PatternFill("solid", fgColor=fill), Font(name="Calibri", size=10, bold=True, color=font)
-        if r.get("rule_ref"):
-            link = ws.cell(row=n, column=7)
-            link.hyperlink = r["rule_ref"]
-            link.font = Font(name="Calibri", size=10, color=_BRAND, underline="single")
+        if not is_rules:
+            _set_link(ws.cell(row=n, column=7), groups.link(r["field"])[1] if groups else None)
+        elif groups and n in groups.starts():
+            for col in range(1, len(columns) + 1):
+                ws.cell(row=n, column=col).border = _GROUP_TOP
         _apply_severity(ws.cell(row=n, column=8), r["severity"])
         ws.cell(row=n, column=13).number_format = "0.0%"
         if r["key"] in first_rows:
@@ -133,14 +198,42 @@ def _records_sheet(ws: Worksheet, title: str, subtitle: str, records: list[dict[
     _page_setup(ws, _HEADER_ROW)
 
 
+def _field_summary_sheet(ws: Worksheet, subtitle: str, fields: list[dict[str, Any]], groups: RuleGroups | None) -> None:
+    columns: list[Column] = [
+        ("S.No", 7, True), ("Sheet", 16, False), ("Field", 22, False), ("SAP Meaning", 30, False),
+        ("Total Rows", 12, True), ("Filled Values", 13, True), ("Null / Blank", 12, True), ("Only Zeros", 11, True),
+        ("Fill %", 9, True), ("Distinct Filled", 13, True), ("Checks", 9, True), ("Failed Checks", 12, True),
+        ("Error Records", 13, True), ("SAP Rules (Pre-check / Rule Group)", 34, False),
+    ]
+
+    def values(i: int, f: dict[str, Any]) -> list[Any]:
+        meaning = sap_field(f["field"])
+        return [i, f["sheet"], f["field"], f"{meaning.table}: {meaning.label}" if meaning else "", f["rows"], f["filled"],
+                f["blank"], f["zero"], f["filled"] / f["rows"] if f["rows"] else None, f["distinct"],
+                f.get("checks", 0), f.get("failed", 0), f.get("errors", 0),
+                groups.link(f["field"])[0] if groups else "SAP rules not in this report"]
+
+    n = _table(ws, "Field Count Summary", subtitle, columns, (values(i, f) for i, f in enumerate(fields, start=1)),
+               4, "No fields counted in this run.")
+    for i, f in enumerate(fields[:n]):
+        row = _HEADER_ROW + 1 + i
+        ws.cell(row=row, column=9).number_format = "0.0%"
+        if f["filled"] == 0:
+            ws.cell(row=row, column=6).font = Font(name="Calibri", size=10, bold=True, color="B00020")
+        _set_link(ws.cell(row=row, column=14), groups.link(f["field"])[1] if groups else None)
+
+
 def add_precheck_sheets(wb: Workbook, run: dict[str, Any], failing: list[dict[str, Any]],
-                        filename: str, used: set[str]) -> None:
+                        filename: str, used: set[str], library: list[dict[str, Any]] | None = None) -> None:
+    """Pre-check sheets; `library` lists saved rules to show on the SAP Rules sheet when the run had none."""
     results = run["results"]
     checks = [r for r in results if r["source"] == "precheck"]
-    rules = [r for r in results if r["source"] == "rule"]
-    order = {"failed": 0, "not_run": 1, "passed": 2}
-    rules = sorted(rules, key=lambda r: (order[r["status"]], r["group"], r["id"]))
+    rules = [r for r in results if r["source"] == "rule"] or library_results(
+        library or [], "SAP rules were not part of this run: tick SAP rules and run the checks again.")
+    rules = _rules_order(rules)
     record_parts, first_rows = _plan_records(failing, used)
+    groups = RuleGroups(_safe_sheet_name("SAP Rules", used), rules) if rules else None
+    fields = run["summary"].get("fields") or []
     file_info = f"File: {filename}   |   Run: {str(run['created_at'])[:16].replace('T', ' ')}"
 
     def add(name: str) -> Worksheet:
@@ -151,9 +244,12 @@ def add_precheck_sheets(wb: Workbook, run: dict[str, Any], failing: list[dict[st
         text = f"Failed: {n['failed']}   |   Passed: {n['passed']}   |   Not run: {n['not_run']}"
         return f"{file_info}   |   {text}   |   Click an error count to see its records"
 
+    if fields:
+        _field_summary_sheet(add("Field Summary"), f"{file_info}   |   Filled values leave out nulls, blanks and "
+                             "values that are only zeros   |   Click a rule group to open it", fields, groups)
     if checks:
         _results_sheet(add("Material Pre-checks"), "Material Master Pre-checks", status_text(checks), checks,
-                       first_rows, False)
+                       first_rows, False, groups)
 
         type_rows = ([r["id"], r["name"], r["field"], t["type"], t["total"], t["errors"], t["errors"] / t["total"]]
                      for r in checks if r["kind"] == "check" for t in r["by_type"])
@@ -183,8 +279,9 @@ def add_precheck_sheets(wb: Workbook, run: dict[str, Any], failing: list[dict[st
                [("Check ID", 14, True), ("Check", 44, False), ("Shared Key", 40, False), ("Rows", 9, True),
                 ("Row Numbers", 26, False), *((label, 26, False) for _, label in _FIELD_LABELS)],
                group_rows, 4, "No duplicate materials found.", styled=False)
-    if rules:
-        _results_sheet(add("SAP Rules"), "SAP Rules — Results", status_text(rules), rules, first_rows, True)
+    if groups:
+        _results_sheet(wb.create_sheet(groups.sheet), "SAP Rules — Results by Field",
+                       status_text(rules) + "   |   Rules of one field are grouped together", rules, first_rows, True, groups)
     by_key = {r["key"]: r for r in results}
     for name, part in record_parts:
         _records_sheet(wb.create_sheet(name), "Failing Records", f"{file_info}   |   Up to {MAX_ROWS_PER_CHECK:,} records per check", part, by_key)

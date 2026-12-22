@@ -898,7 +898,6 @@
     }
     .rule-tr:hover { background: #f8fafb; }
     .rule-tr.expanded { background: var(--sap-blue-pale); }
-    .rule-tr.inactive { opacity: .5; }
     .rule-tr td { padding: .38rem .45rem; vertical-align: middle; font-size: .77rem; }
     .expand-arrow {
       display: inline-block; color: var(--text-muted);
@@ -912,6 +911,15 @@
       font-weight: 600; color: var(--text);
     }
     .rule-tr:hover .rtbl-name { color: var(--sap-blue); }
+    .rule-tr.inactive { opacity: .62; }
+    .rule-tr.inactive .rtbl-name-text { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--text-muted); }
+    .strike-btn {
+      background: none; border: 1px solid var(--border); border-radius: 3px; cursor: pointer;
+      font-size: .62rem; line-height: 1; padding: .12rem .28rem; margin-right: .35rem; color: var(--text-muted);
+    }
+    .strike-btn:hover { border-color: var(--danger); color: var(--danger); }
+    .rule-tr.inactive .strike-btn { border-color: var(--success); color: var(--success); }
+    .struck-count { font-size: .68rem; color: var(--text-muted); margin-left: .4rem; }
     .icon-btn {
       background: none; border: none; padding: .15rem .22rem;
       cursor: pointer; border-radius: 3px;
@@ -1499,6 +1507,7 @@
     <div class="panel-header">
       <h3>Rules Library</h3>
       <span class="rules-count-badge" id="panel-rule-count">0</span>
+      <span class="struck-count" id="panel-struck-count" title="Struck-through rules are switched off: Run checks skips them and rule generation does not suggest them again"></span>
       <div class="panel-header-spacer"></div>
       <button class="icon-btn" id="fullscreen-panel-btn" onclick="togglePanelFullscreen()" title="Toggle full screen" style="margin-right:.3rem">
         <svg id="fs-expand-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
@@ -1518,6 +1527,9 @@
         <input type="text" class="filter-input" id="filter-search"
           placeholder="&#128269; Search rules..." oninput="filterRules()" style="flex:1" />
         <select class="filter-select" id="filter-sheet" onchange="filterRules()" title="Filter by source sheet" style="display:none"></select>
+        <select class="filter-select" id="filter-status" onchange="filterRules()" title="Switched on or struck off">
+          <option value="">All rules</option><option value="on">Switched on</option><option value="off">Struck off</option>
+        </select>
         <button class="icon-btn" id="toggle-expand-all-btn" onclick="toggleExpandAll()" title="Expand All" style="font-size:.7rem;white-space:nowrap;padding:.3rem .5rem;border:1px solid var(--border);border-radius:var(--radius);">
           <span id="expand-all-label">Expand All</span>
         </button>
@@ -1755,7 +1767,7 @@ async function resolveLinkFilter() {
   const n = ids.length;
   document.getElementById('link-filter-text').textContent = f.rule
     ? (n ? 'Showing the rule from the check results.' : 'This rule is no longer in the library.')
-    : `Pre-check ${f.check}${f.name ? ` (${f.name})` : ''}: ` + (n
+    : (f.check ? `Pre-check ${f.check}${f.name ? ` (${f.name})` : ''}: ` : `Field ${f.field}: `) + (n
       ? `${n} saved rule${n !== 1 ? 's' : ''} for ${f.field}.`
       : `no saved rule for ${f.field} yet. Use Add Rule or the chat to create one.`);
   document.getElementById('link-filter').style.display = 'flex';
@@ -1973,7 +1985,8 @@ function buildInlineRuleTableRow(rule, idx, showSheet = false) {
       ${showSheet ? `<td class="crt-sheet">${escHtml(rule.sheet_name || '—')}</td>` : ''}
       <td class="crt-name">${escHtml(rule.rule_name || rule.name || 'Unnamed')}
         ${rule.condition ? `<div style="font-family:monospace;font-size:.68rem;font-weight:400;color:var(--text-muted);white-space:normal;overflow-wrap:anywhere">${escHtml(rule.condition)}</div>` : ''}
-        ${rule.check_note ? `<div style="font-size:.68rem;font-weight:400;color:var(--danger);white-space:normal">Needs editing: ${escHtml(rule.check_note)}</div>` : ''}</td>
+        ${rule.check_note ? `<div style="font-size:.68rem;font-weight:400;color:var(--danger);white-space:normal">Needs editing: ${escHtml(rule.check_note)}</div>` : ''}
+        ${rule.updates ? `<div style="font-size:.68rem;font-weight:400;color:var(--sap-blue);white-space:normal;overflow-wrap:anywhere">Updates saved rule ${escHtml(rule.updates.error_number || rule.updates.rule_name)}; it was: ${escHtml(rule.updates.condition)}</div>` : ''}</td>
       <td class="crt-field">${escHtml(rule.field_name || '-')}</td>
       <td class="crt-tbl">${escHtml(rule.table_name || '-')}</td>
       <td><span class="badge badge-type" style="font-size:.6rem;padding:.1rem .35rem">${escHtml(rule.rule_type || 'custom')}</span></td>
@@ -1981,7 +1994,7 @@ function buildInlineRuleTableRow(rule, idx, showSheet = false) {
       <td>
         <button class="save-rule-btn mini" id="btn-${uid}"
           onclick="event.stopPropagation();saveSingleRule(this, '${uid}', ${JSON.stringify(rule).replace(/"/g,'&quot;')})">
-          + Add
+          ${rule.updates ? '&#8635; Update' : '+ Add'}
         </button>
       </td>
     </tr>`;
@@ -2077,8 +2090,9 @@ async function generateWithClarifications(text, subTopic, clarifications) {
     const rules = res.data || [];
     const sheetNames = res.sheets || [];
     const failed = res.failed_sheets || [];
-    if (rules.length === 0 && res.already_saved) {
-      addAIMessage(`Nothing new: the ${res.already_saved} rules I came up with are already in your library.`, []);
+    if (rules.length === 0 && (res.already_saved || res.switched_off)) {
+      addAIMessage(`Nothing new: of the rules I came up with, ${res.already_saved || 0} are already in your library`
+        + ` and ${res.switched_off || 0} are like rules you struck off.`, []);
     } else if (rules.length === 0) {
       addAIMessage("I couldn't generate rules for that request. Please try a more specific question about " + escHtml(state.activeDomainInfo.label) + ".", []);
     } else {
@@ -2087,6 +2101,8 @@ async function generateWithClarifications(text, subTopic, clarifications) {
         : '';
       const failNote = (failed.length ? `\n⚠️ No answer for: ${failed.map(escHtml).join(', ')}. Try again for these.` : '')
         + (res.already_saved ? `\nLeft out ${res.already_saved} rule${res.already_saved !== 1 ? 's' : ''} already in your library.` : '')
+        + (res.switched_off ? `\nLeft out ${res.switched_off} rule${res.switched_off !== 1 ? 's' : ''} like ones you struck off.` : '')
+        + (res.updates ? `\n${res.updates} rule${res.updates !== 1 ? 's are' : ' is'} new values for saved rules: saving updates those rules instead of adding copies.` : '')
         + (res.not_runnable ? `\n⚠️ ${res.not_runnable} rule${res.not_runnable !== 1 ? 's' : ''} marked “needs editing” cannot run as written.` : '');
       addAIMessage(
         `Here are <strong>${rules.length} validation rules</strong> I've generated for <strong>${escHtml(state.activeDomainInfo.label)}</strong>${subTopic ? ' — ' + escHtml(subTopic) : ''}${sheetNote}.${failNote}\nReview them below and click <em>Add to Library</em> to save individual rules, or <em>Save All</em> to save them all at once.`,
@@ -2246,12 +2262,12 @@ async function saveSingleRule(btn, cardId, rule) {
       rules: [rule],
     });
     btn.classList.add('saved');
-    btn.textContent = '✓ Saved';
+    btn.textContent = rule.updates ? '✓ Updated' : '✓ Saved';
     const row = document.getElementById(cardId);
     if (row) row.classList.add('saved');
     await loadLibraryRules();
     await refreshSidebarCount();
-    showToast('Rule added to library.', 'success');
+    showToast(rule.updates ? 'Saved rule updated.' : 'Rule added to library.', 'success');
   } catch (e) {
     btn.disabled = false;
     showToast('Failed to save: ' + e.message, 'error');
@@ -2275,7 +2291,7 @@ async function saveAllRules(btn, rules) {
     btn.style.borderColor = 'var(--success)';
     await loadLibraryRules();
     await refreshSidebarCount();
-    showToast(`${res.count} rules saved to library.`, 'success');
+    showToast(`${res.created ?? res.count} rules added${res.updated ? `, ${res.updated} saved rules updated` : ''}.`, 'success');
   } catch (e) {
     btn.disabled = false;
     btn.textContent = 'Save All to Library';
@@ -2405,6 +2421,8 @@ async function loadLibraryRules() {
 function renderLibrary(rules = null) {
   const data = rules ?? state.libraryRules;
   document.getElementById('panel-rule-count').textContent = state.libraryRules.length;
+  const struck = state.libraryRules.filter(r => !r.is_active).length;
+  document.getElementById('panel-struck-count').textContent = struck ? `${struck} struck off` : '';
   const tbody = document.getElementById('rules-tbody');
   const empty = document.getElementById('rules-empty-state');
   if (data.length === 0) {
@@ -2476,7 +2494,7 @@ function buildRuleTableRow(rule) {
         ${rule.validation_code ? `<div class="detail-code-block">${escHtml(rule.validation_code)}</div>` : ''}
         <div class="detail-actions-row">
           <button class="action-btn toggle-${rule.is_active ? 'on' : 'off'}" onclick="toggleRuleActive('${rule.rule_id}', ${!rule.is_active})">
-            ${rule.is_active ? '&#9673; Deactivate' : '&#9675; Activate'}
+            ${rule.is_active ? '&#9673; Strike off (switch off)' : '&#9675; Bring back (switch on)'}
           </button>
           <button class="action-btn" onclick="openEditModal('${rule.rule_id}')">&#9998; Edit</button>
           <button class="action-btn del" onclick="openDeleteModal('${rule.rule_id}', ${JSON.stringify(rule.rule_name).replace(/"/g,'&quot;')})">&#128465; Delete</button>
@@ -2487,7 +2505,10 @@ function buildRuleTableRow(rule) {
   const mainRow = `
     <tr class="rule-tr ${rule.is_active ? '' : 'inactive'}" id="row-${rule.rule_id}" onclick="toggleRuleExpand('${rule.rule_id}')">
       <td><span class="expand-arrow">&#9658;</span></td>
-      <td class="rtbl-name" ${tip ? `data-tip="${escHtml(tip)}"` : ''}>${escHtml(rule.rule_name)}</td>
+      <td class="rtbl-name" ${tip ? `data-tip="${escHtml(tip)}"` : ''}><button type="button" class="strike-btn"
+          onclick="event.stopPropagation();toggleRuleActive('${rule.rule_id}', ${!rule.is_active})"
+          title="${rule.is_active ? 'Strike off: switch this check off. Run checks skips it and the AI will not suggest it again.' : 'Bring back: switch this check on again'}"
+          aria-label="${rule.is_active ? 'Strike off' : 'Bring back'} ${escHtml(rule.rule_name)}">${rule.is_active ? 'S&#822;' : '&#8634;'}</button><span class="rtbl-name-text">${escHtml(rule.rule_name)}</span></td>
       <td style="font-size:.68rem;font-weight:600;color:var(--danger)">${escHtml(rule.error_number || '')}</td>
       <td><span class="badge badge-${sev}" style="font-size:.6rem;padding:.1rem .3rem">${sev}</span></td>
       <td><span class="badge ${srcClass}" style="font-size:.6rem;padding:.1rem .3rem">${srcLabel}</span></td>
@@ -2528,8 +2549,10 @@ function filterRules() {
   const sheetSel = document.getElementById('filter-sheet');
   const sheet = sheetSel.style.display === 'none' ? '__all__' : sheetSel.value;
   const linked = state.linkFilter?.ids;
+  const status = document.getElementById('filter-status').value;
   const filtered = state.libraryRules.filter(r =>
     (!linked || linked.has(r.rule_id)) &&
+    (!status || (status === 'on') === Boolean(r.is_active)) &&
     (sheet === '__all__' || (r.sheet_name || '') === sheet) && (
     !q
     || r.rule_name?.toLowerCase().includes(q)
@@ -2546,7 +2569,8 @@ async function toggleRuleActive(ruleId, newActive) {
   try {
     await api('PUT', `/rules/${ruleId}`, { is_active: newActive });
     await loadLibraryRules();
-    showToast(`Rule ${newActive ? 'activated' : 'deactivated'}.`, 'success');
+    showToast(newActive ? 'Rule switched on again: Run checks uses it from the next run.'
+      : 'Rule struck off: Run checks skips it and rule generation will not suggest it again.', 'success');
   } catch (e) {
     showToast('Update failed: ' + e.message, 'error');
   }

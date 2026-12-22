@@ -124,6 +124,7 @@ def _summary(ws: Worksheet, profile: dict[str, Any], sheet_links: list[tuple[str
 
 def build_quality_workbook(
     profile: dict[str, Any], run: dict[str, Any] | None = None, failing: list[dict[str, Any]] | None = None,
+    library: list[dict[str, Any]] | None = None,
 ) -> bytes:
     """Summary + pre-check sheets (when a run is given) + one worksheet of findings per source sheet (+ Cross-Sheet), plus an All Findings sheet."""
     findings = profile["quality"]["findings"]
@@ -132,7 +133,7 @@ def build_quality_workbook(
     summary_ws.title = "Summary"
     used = {"summary", "all findings"}
     if run:
-        add_precheck_sheets(wb, run, failing or [], profile["filename"], used)
+        add_precheck_sheets(wb, run, failing or [], profile["filename"], used, library)
 
     groups = [sh["name"] for sh in profile["sheets"]]
     if any(f["sheet"] == "(cross-sheet)" or f["category"] == "Referential mismatch" for f in findings):

@@ -54,9 +54,10 @@ class ProgressTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, progress.track("c"):
             for _ in precheck_service.evaluate("r", frames, True, rules, folder, workers=1):
                 seen.append(progress.get("c"))
-        self.assertEqual(len(seen), len(SECTIONS) + 2)
-        self.assertEqual(seen[0]["message"], "Pre-checks: material number (step 1 of 11)")
-        self.assertEqual(seen[-1]["message"], "SAP rules 13-14 of 14 (step 11 of 11)")
+        self.assertEqual(len(seen), len(SECTIONS) + 3)     # sections, two rule steps, counting the fields
+        self.assertEqual(seen[0]["message"], "Pre-checks: material number (step 1 of 12)")
+        self.assertEqual(seen[-2]["message"], "SAP rules 13-14 of 14 (step 11 of 12)")
+        self.assertEqual(seen[-1]["message"], "Counting filled values per field (step 12 of 12)")
         self.assertAlmostEqual(seen[-1]["until"], 1)
         self.assertEqual([s["done"] for s in seen], sorted(s["done"] for s in seen))
 
