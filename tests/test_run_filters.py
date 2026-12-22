@@ -1,4 +1,4 @@
-"""Run checks filters: which sheets are checked and which saved rules (switched on, off or all) are run."""
+"""Run checks filters: rules of which SAP Rules sheets and which saved rules (switched on, off or all) are run."""
 import unittest
 from unittest.mock import patch
 
@@ -12,11 +12,11 @@ FRAMES = {
 }
 RULES = [
     {"rule_id": "a", "error_number": "MM-001", "rule_name": "Type allowed", "field_name": "MTART", "table_name": "MARA",
-     "sheet_name": "", "condition": "IN ('FERT','HALB')", "is_active": True, "domain": "material_master"},
+     "sheet_name": "Basic Data", "condition": "IN ('FERT','HALB')", "is_active": True, "domain": "material_master"},
     {"rule_id": "b", "error_number": "MM-002", "rule_name": "Plant filled", "field_name": "WERKS", "table_name": "MARC",
-     "sheet_name": "", "condition": "NOT NULL", "is_active": True, "domain": "material_master"},
+     "sheet_name": "Plant Data ", "condition": "NOT NULL", "is_active": True, "domain": "material_master"},
     {"rule_id": "c", "error_number": "MM-003", "rule_name": "Plant in MARA", "field_name": "MATNR", "table_name": "MARC",
-     "sheet_name": "", "condition": "EXISTS IN MARA", "is_active": True, "domain": "material_master"},
+     "sheet_name": "Plant Data", "condition": "EXISTS IN MARA", "is_active": True, "domain": "material_master"},
     {"rule_id": "d", "error_number": "MM-004", "rule_name": "Old check", "field_name": "MTART", "table_name": "MARA",
      "sheet_name": "", "condition": "NOT NULL", "is_active": False, "domain": "material_master"},
 ]
@@ -40,11 +40,11 @@ def run(**kw):
 
 
 class RunFilterTests(unittest.TestCase):
-    def test_default_runs_switched_on_rules_on_every_sheet(self):
+    def test_default_runs_every_switched_on_rule(self):
         options, results, fields = run()
         self.assertEqual(sorted(results), ["MM-001", "MM-002", "MM-003"])
         self.assertEqual(fields, {"MARA", "MARC"})
-        self.assertEqual(options["sheets"], [])
+        self.assertIsNone(options["rule_sheets"])
         self.assertEqual(options["rule_status"], "active")
         self.assertTrue(any("switched off" in n for n in options["notes"]))
 
@@ -57,21 +57,22 @@ class RunFilterTests(unittest.TestCase):
         _, results, _ = run(rule_status="all")
         self.assertEqual(sorted(results), ["MM-001", "MM-002", "MM-003", "MM-004"])
 
-    def test_one_sheet_checks_only_its_rules_and_still_looks_up_the_others(self):
-        options, results, fields = run(sheets=["MARC"])
-        self.assertEqual(sorted(results), ["MM-002", "MM-003"])
-        self.assertEqual(fields, {"MARC"})                      # field counts only for the checked sheet
-        self.assertEqual(options["sheets"], ["MARC"])
-        # EXISTS IN MARA still works although MARA is not checked: every MARC material is in MARA
+    def test_rules_of_one_rule_sheet(self):
+        options, results, fields = run(rule_sheets=["Plant Data"])
+        self.assertEqual(sorted(results), ["MM-002", "MM-003"])   # "Plant Data " with a trailing space is the same sheet
+        self.assertEqual(fields, {"MARA", "MARC"})                 # the file is still counted in full
         self.assertEqual(results["MM-003"]["status"], "passed")
-        self.assertEqual(results["MM-002"]["status"], "failed")
-        self.assertTrue(any("Checked 1 of 2 sheets" in n for n in options["notes"]))
-        self.assertTrue(any("1 SAP rule on other sheets" in n for n in options["notes"]))
+        self.assertTrue(any("SAP rules of 1 of 3 rule sheets were run: Plant Data." in n for n in options["notes"]))
 
-    def test_unknown_sheets_are_refused(self):
-        with self.assertRaises(ValueError):
-            run(sheets=["NOPE"])
+    def test_rules_with_no_sheet_and_status_together(self):
+        options, results, _ = run(rule_sheets=[""], rule_status="all")
+        self.assertEqual(sorted(results), ["MM-004"])
+        self.assertTrue(any("run: (No sheet)." in n for n in options["notes"]))
 
+    def test_no_rule_sheet_picked_runs_no_rules(self):
+        options, results, _ = run(rule_sheets=[])
+        self.assertEqual(results, {})
+        self.assertTrue(any("No switched on SAP rules found" in n for n in options["notes"]))
 
 if __name__ == "__main__":
     unittest.main()
