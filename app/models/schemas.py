@@ -186,6 +186,19 @@ class GenerateSingleRuleRequest(BaseModel):
     description: str
 
 
+class FeedbackPlanRequest(BaseModel):
+    project_id: str = ""
+    domain: str
+    text: str = Field(..., min_length=1, max_length=200_000)  # one rule per line; ~~struck~~ parts
+    data_profile: str = Field("", max_length=150_000)
+
+
+class FeedbackApplyRequest(BaseModel):
+    project_id: str = ""
+    domain: str
+    actions: list[dict] = Field(..., max_length=400)
+
+
 class SaveGeneratedRequest(BaseModel):
     project_id: str = ""
     domain: str
