@@ -35,7 +35,8 @@ class ProgressTests(unittest.TestCase):
         text = "MATNR,MTART\n1,HALB\n2,HALB\n"
         with patch.object(progress, "report", spy), \
                 patch("app.routers.eda._resolve_project", return_value={"project_id": "p"}), \
-                patch("app.routers.eda.eda_store.save_profile", return_value={}):
+                patch("app.routers.eda.eda_store.save_profile", return_value={}), \
+                patch("app.routers.eda.fill_field_meanings"):
             response = TestClient(app).post("/eda/profile", data={"job": "job1"}, files={"file": ("a.csv", text)})
         self.assertEqual(response.status_code, 200, response.text)
         done = [s["done"] for s in seen]
@@ -43,7 +44,7 @@ class ProgressTests(unittest.TestCase):
         self.assertTrue(all(0 <= s["done"] <= s["until"] <= 1.0000001 for s in seen))
         self.assertEqual(seen[0]["message"], "Reading the file")
         self.assertIn('Sheet "Sheet1": checked column 2 of 2', [s["message"] for s in seen])
-        self.assertIn("Saving", seen[-1]["message"])
+        self.assertIn("saved in the background", seen[-1]["message"])
         self.assertIsNone(progress.get("job1"))
 
     def test_checks_report_every_step(self) -> None:

@@ -5,9 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import threading
+import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+from contextlib import contextmanager
 from datetime import datetime
+from typing import Callable, Iterator
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Query, Request, UploadFile
@@ -17,6 +23,7 @@ from fastapi.responses import JSONResponse, Response
 from app.config import MAX_UPLOAD_BYTES
 from app.routers.rules import _extract_excel_metadata, _resolve_project
 from app.services import (
+    saves,
     ai, config_tables, eda_store, field_meanings, frame_cache, normalize, precheck_service, precheck_store, progress,
 )
 from app.services.eda_service import (
@@ -59,6 +66,7 @@ def _prompt(profile: dict) -> dict:
 
 _SAVE_FROM = 0.97            # share of the progress bar before the file is saved
 _SAVE_SECONDS_PER_MB = 0.07
+_SEND_SECONDS_PER_MB = 0.01
 
 
 def _run_profile(content: bytes, filename: str) -> dict:
@@ -75,13 +83,37 @@ async def profile_upload(
     """Profile every sheet/column of an uploaded Excel or CSV file and save it to the project's history.
 
     `job` is an id chosen by the page, which can then follow the work at /eda/progress/{job}.
+
+    The answer comes as soon as the profile is ready. Storing the file and the profile in the database can take
+    minutes for a large file, so it runs after the answer is sent: `saving.profile_id` is the id it will have,
+    and /eda/save-status/{profile_id} tells when it is stored.
     """
     with progress.track(job):
-        response = await _profile_upload(file, project_id)
+        project, content, profile, prompt = await _profile_upload(file, project_id)
+        progress.report(_SAVE_FROM, "Sending the results (the database copy is saved in the background)", 1,
+                        len(content) / 2**20 * _SEND_SECONDS_PER_MB)
+        profile_id = eda_store.new_profile_id()
+        saves.start(profile_id)
+    background.add_task(_save_in_background, profile_id, project["project_id"], content, profile, prompt)
     # every column of the file goes into the field meanings table; unknown ones are looked up after the answer
-    profile = json.loads(response.body)["data"]
     background.add_task(fill_field_meanings, field_meanings.profile_pairs(profile))
-    return response
+    return JSONResponse({"status": "success", "data": profile, "prompt": prompt, "history": None,
+                         "saving": {"profile_id": profile_id, "server": progress.SERVER_ID}})
+
+
+def _save_in_background(profile_id: str, project_id: str, content: bytes, profile: dict, prompt: dict) -> None:
+    try:
+        saves.finish(profile_id, eda_store.save_profile(project_id, content, profile, prompt, profile_id=profile_id))
+    except Exception as exc:   # the page shows it; the profile it already has stays usable
+        logger.exception("Saving profile %s failed", profile_id)
+        saves.fail(profile_id, str(exc))
+
+
+@router.get("/save-status/{profile_id}")
+async def get_save_status(profile_id: str) -> JSONResponse:
+    """`saving`, `saved` (with the history entry) or `failed` (with the error); null when this server does not
+    know the id, e.g. after a restart. `server` changes when the server restarts."""
+    return JSONResponse({"status": "success", "data": saves.get(profile_id), "server": progress.SERVER_ID})
 
 
 @router.get("/progress/{job}")
@@ -91,7 +123,129 @@ async def get_progress(job: str) -> JSONResponse:
     return JSONResponse({"status": "success", "data": progress.get(job), "server": progress.SERVER_ID})
 
 
-async def _profile_upload(file: UploadFile, project_id: str) -> JSONResponse:
+# ── Profiling as a server job: it goes on, and is saved, when the page is left ──────────────────────────────
+_KEEP_JOB_SECONDS = 1800       # a finished profile waits this long for a page to collect it
+_KEEP_DONE_JOBS = 20           # finished jobs kept; a profile itself is dropped once saved (the page opens it from History)
+_profile_jobs: dict[str, dict] = {}
+_profile_jobs_lock = threading.Lock()
+
+
+def _set_job(job: str, **state: object) -> None:
+    now = time.monotonic()
+    with _profile_jobs_lock:
+        _profile_jobs[job] = {**_profile_jobs.get(job, {}), **state, "at": now}
+        done = sorted((v["at"], k) for k, v in _profile_jobs.items() if v["state"] in ("done", "failed"))
+        for at, key in done[:-_KEEP_DONE_JOBS] + [d for d in done[-_KEEP_DONE_JOBS:] if now - d[0] > _KEEP_JOB_SECONDS]:
+            _profile_jobs.pop(key, None)
+
+
+def _profile_error(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, ValueError) else f"Could not read file: {exc}"
+
+
+# Large files are worked on one at a time (HEAVY_SLOTS): each one already uses every core, and two at once can use up
+# the memory. Small files do not wait. Profiling and Run checks share the queue.
+HEAVY_BYTES = int(float(os.getenv("HEAVY_MB", "20") or 20) * 2**20)   # files from this size wait their turn
+_HEAVY_SLOTS = max(1, int(os.getenv("HEAVY_SLOTS", "1") or 1))
+_heavy = threading.Semaphore(_HEAVY_SLOTS)
+_line: list[str] = []          # jobs waiting for a slot, first in line first
+_line_lock = threading.Lock()
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+@contextmanager
+def heavy_slot(job: str, size: int, on_wait: Callable[[int], None]) -> Iterator[None]:
+    """Run the block when it is this job's turn; small work (below HEAVY_BYTES) runs at once.
+    on_wait(position) is called while waiting, position 1 being next."""
+    if size < HEAVY_BYTES:
+        yield
+        return
+    with _line_lock:
+        _line.append(job)
+    try:
+        while True:
+            with _line_lock:
+                position = _line.index(job) + 1
+            if position == 1 and _heavy.acquire(timeout=1):
+                break
+            on_wait(position)
+            if position != 1:
+                time.sleep(1)
+    finally:
+        with _line_lock:
+            _line.remove(job)
+    try:
+        yield
+    finally:
+        _heavy.release()
+
+
+def _profile_job(job: str, project_id: str, content: bytes, filename: str, profile_id: str) -> None:
+    """Profile, then save to the database; runs in its own thread, independent of the page that started it."""
+    def waiting(position: int) -> None:
+        _set_job(job, state="queued", position=position)
+        progress.report(0, f"Waiting — {_ordinal(position)} in line (large files are profiled one at a time)", 0)
+
+    try:
+        with progress.track(job):
+            with heavy_slot(job, len(content), waiting):
+                _set_job(job, state="running", position=0)
+                profile = _run_profile(content, filename)
+            prompt = _prompt(profile)
+            progress.report(_SAVE_FROM, "Profile ready; saving to the database in the background", 1)
+    except Exception as exc:
+        logger.exception("Profiling failed for %s", filename)
+        _set_job(job, state="failed", error=_profile_error(exc))
+        return
+    saves.start(profile_id)            # before "done": the page asks for the save state as soon as it has the profile
+    _set_job(job, state="done", profile=profile, prompt=prompt)
+    _save_in_background(profile_id, project_id, content, profile, prompt)
+    if (saves.get(profile_id) or {}).get("state") == "saved":
+        _set_job(job, profile=None, prompt=None, saved=True)   # large: History has it now
+    try:
+        fill_field_meanings(field_meanings.profile_pairs(profile))
+    except Exception:
+        logger.exception("Looking up field meanings failed for %s", filename)
+
+
+@router.post("/profile/start")
+async def profile_start(
+    file: UploadFile = File(...), project_id: str = Form(""), job: str = Form("", max_length=64),
+) -> JSONResponse:
+    """Start profiling an uploaded file on the server and answer at once. The work and the save to the
+    database go on when the page is closed; follow them at /eda/progress/{job} and /eda/profile/result/{job}."""
+    project = _resolve_project(project_id)
+    filename = file.filename or ""
+    if not filename.lower().endswith((".xlsx", ".xls", ".csv")):
+        raise HTTPException(400, "Unsupported file format. Upload CSV or Excel (.xlsx/.xls).")
+    content = await file.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
+    job = job or uuid.uuid4().hex[:16]
+    profile_id = eda_store.new_profile_id()
+    _set_job(job, state="running", filename=filename, profile_id=profile_id)
+    threading.Thread(target=_profile_job, args=(job, project["project_id"], content, filename, profile_id),
+                     name=f"profile-{job}", daemon=True).start()
+    return JSONResponse({"status": "success", "job": job, "profile_id": profile_id, "server": progress.SERVER_ID})
+
+
+@router.get("/jobs/{job}")
+@router.get("/profile/result/{job}")
+async def profile_result(job: str) -> JSONResponse:
+    """State of a server job (profiling or Run checks): `queued` (with its `position` in line), `running`;
+    `done` with the result (profile + prompt + saved id, or the checks `run`); or `failed` with the error.
+    null when this server does not know the job (e.g. it restarted, or the result expired)."""
+    with _profile_jobs_lock:
+        state = _profile_jobs.get(job)
+        data = None if state is None else {k: v for k, v in state.items() if k != "at"}
+    return JSONResponse({"status": "success", "data": data, "server": progress.SERVER_ID})
+
+
+async def _profile_upload(file: UploadFile, project_id: str) -> tuple[dict, bytes, dict, dict]:
+    """(project, file content, profile, prompt) of an uploaded file; nothing is saved yet."""
     project = _resolve_project(project_id)
     filename = file.filename or ""
     if not filename.lower().endswith((".xlsx", ".xls", ".csv")):
@@ -108,10 +262,7 @@ async def _profile_upload(file: UploadFile, project_id: str) -> JSONResponse:
         logger.exception("Profiling failed for %s", filename)
         raise HTTPException(400, f"Could not read file: {exc}") from exc
 
-    prompt = _prompt(profile)
-    progress.report(_SAVE_FROM, "Saving the file and results", 1, len(content) / 2**20 * _SAVE_SECONDS_PER_MB)
-    saved = await run_in_threadpool(eda_store.save_profile, project["project_id"], content, profile, prompt)
-    return JSONResponse({"status": "success", "data": profile, "prompt": prompt, "history": saved})
+    return project, content, profile, _prompt(profile)
 
 
 async def _profile_and_upload(profile_id: str, project_id: str, file: UploadFile | None) -> tuple[dict, bytes]:
@@ -321,6 +472,58 @@ async def run_prechecks(
 
     The page can follow the work at /eda/progress/{job}.
     """
+    item, content, picked = await _check_request(profile_id, project_id, material, sap_rules, rule_sheets, file)
+    try:
+        with progress.track(job):
+            run = await run_in_threadpool(_check, item, content, material, sap_rules, domain, picked, rule_status)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _queue_meanings(background, run)
+    return JSONResponse({"status": "success", "data": run})
+
+
+@router.post("/history/{profile_id}/prechecks/start")
+async def start_prechecks(
+    profile_id: str,
+    project_id: str = Form(""),
+    material: bool = Form(True),
+    sap_rules: bool = Form(True),
+    domain: str = Form(""),
+    rule_sheets: str = Form("", max_length=20_000),
+    rule_status: str = Form("active", pattern="^(active|inactive|all)$"),
+    job: str = Form("", max_length=64),
+    file: UploadFile | None = File(None),
+) -> JSONResponse:
+    """Like POST .../prechecks, but answers at once and runs on the server, so leaving the page does not stop it.
+    Follow it at /eda/progress/{job} and /eda/jobs/{job}; the run is stored with the profile when it ends."""
+    item, content, picked = await _check_request(profile_id, project_id, material, sap_rules, rule_sheets, file)
+    job = job or uuid.uuid4().hex[:16]
+    _set_job(job, state="running", kind="checks", profile_id=profile_id, filename=item["filename"])
+
+    def work() -> None:
+        def waiting(position: int) -> None:
+            _set_job(job, state="queued", position=position)
+            progress.report(0, f"Waiting — {_ordinal(position)} in line (large files are checked one at a time)", 0)
+        try:
+            with progress.track(job), heavy_slot(job, int(item.get("file_size") or len(content)), waiting):
+                _set_job(job, state="running", position=0)
+                run = _check(item, content, material, sap_rules, domain, picked, rule_status)
+        except Exception as exc:
+            logger.exception("Checks failed for %s", item["filename"])
+            _set_job(job, state="failed", error=str(exc) if isinstance(exc, ValueError) else f"Checks failed: {exc}")
+            return
+        _set_job(job, state="done", run=run)
+        pairs = [(f["field"], f["sheet"]) for f in run.get("summary", {}).get("fields", []) if not f.get("meaning")]
+        fill_field_meanings(pairs)
+
+    threading.Thread(target=work, name=f"checks-{job}", daemon=True).start()
+    return JSONResponse({"status": "success", "job": job, "server": progress.SERVER_ID})
+
+
+async def _check_request(
+    profile_id: str, project_id: str, material: bool, sap_rules: bool, rule_sheets: str, file: UploadFile | None,
+) -> tuple[dict, bytes, list[str] | None]:
+    """Checked form of a Run checks request: (profile, uploaded content, picked rule sheets or None for all)."""
     if not material and not sap_rules:
         raise HTTPException(400, "Select material pre-checks, SAP rules or both.")
     # JSON list of the rule sheets (sheet names in SAP Rules, "" = no sheet) whose rules run; empty = every rule
@@ -331,26 +534,21 @@ async def run_prechecks(
     if picked is not None and not (isinstance(picked, list) and all(isinstance(s, str) for s in picked)):
         raise HTTPException(400, "rule_sheets must be a JSON list of sheet names.")
     item, content = await _profile_and_upload(profile_id, project_id, file)
+    return item, content, picked
 
-    def check() -> dict:
-        suffix = "." + item["filename"].lower().rpartition(".")[2]
-        parsed = bool(item["file_hash"]) and frame_cache.has(item["file_hash"], suffix)
-        share, seconds_per_mb = (0.05, 0.06) if parsed else (0.4, READ_SECONDS_PER_MB)
-        progress.report(0, "Loading the saved file" if parsed else "Reading the file", share,
-                        item["file_size"] / 2**20 * seconds_per_mb)
-        frames = _source_frames(item, content)
-        references = config_tables.load(item["project_id"])
-        with progress.part(share, 1):
-            return precheck_service.run(item["project_id"], profile_id, frames, material, sap_rules, domain, references,
-                                        picked, rule_status)
 
-    try:
-        with progress.track(job):
-            run = await run_in_threadpool(check)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    _queue_meanings(background, run)
-    return JSONResponse({"status": "success", "data": run})
+def _check(item: dict, content: bytes, material: bool, sap_rules: bool, domain: str, picked: list[str] | None,
+           rule_status: str) -> dict:
+    suffix = "." + item["filename"].lower().rpartition(".")[2]
+    parsed = bool(item["file_hash"]) and frame_cache.has(item["file_hash"], suffix)
+    share, seconds_per_mb = (0.05, 0.06) if parsed else (0.4, READ_SECONDS_PER_MB)
+    progress.report(0, "Loading the saved file" if parsed else "Reading the file", share,
+                    item["file_size"] / 2**20 * seconds_per_mb)
+    frames = _source_frames(item, content)
+    references = config_tables.load(item["project_id"])
+    with progress.part(share, 1):
+        return precheck_service.run(item["project_id"], item["profile_id"], frames, material, sap_rules, domain,
+                                    references, picked, rule_status)
 
 
 _MEANING_WAIT_SECONDS = 60

@@ -62,6 +62,12 @@
     .btn-secondary:hover { border-color: var(--sap-blue); color: var(--sap-blue); }
     .btn:disabled { opacity: .5; cursor: default; }
     .progress { margin: .75rem 0; }
+    .job-row { border: 1px solid var(--border); border-radius: 8px; padding: .5rem .7rem; margin-top: .6rem; }
+    .job-head { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; font-size: .82rem; }
+    .job-head .job-state { margin-left: auto; }
+    .job-row .progress { margin: .4rem 0 0; }
+    .job-act { border: 1px solid var(--border); background: var(--surface); border-radius: 6px; padding: .15rem .5rem; cursor: pointer; font: inherit; font-size: .76rem; }
+    .job-act.primary { border-color: var(--sap-blue); color: var(--sap-blue); font-weight: 600; }
     .progress-track { height: 10px; border-radius: 5px; background: #E4EAF1; overflow: hidden; }
     .progress-fill { height: 100%; width: 0; border-radius: 5px; background: var(--sap-blue); transition: width .3s linear; }
     .progress-text { display: flex; justify-content: space-between; gap: 1rem; margin-top: .35rem; }
@@ -265,14 +271,14 @@
       <div class="drop" id="drop" onclick="document.getElementById('file').click()">
         <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
         <p style="margin-top:.4rem"><strong id="drop-label">Drop a file here or click to browse</strong></p>
-        <p class="muted">.xlsx, .xls, .csv — every sheet and column is profiled</p>
+        <p class="muted">.xlsx, .xls, .csv — one or several files; every sheet and column is profiled</p>
       </div>
-      <input type="file" id="file" accept=".xlsx,.xls,.csv" class="hide" />
+      <input type="file" id="file" accept=".xlsx,.xls,.csv" class="hide" multiple />
       <div style="margin-top:.75rem;display:flex;gap:.5rem;align-items:center">
         <button class="btn btn-primary" id="run-btn" onclick="runProfile()" disabled>Run Profiling</button>
         <span class="muted" id="run-status"></span>
       </div>
-      <div class="progress hide" id="progress"></div>
+      <div id="job-list"></div>
     </div>
   </section>
 
@@ -534,7 +540,7 @@
 <script>
 'use strict';
 
-const S = { file: null, profileFile: null, profile: null, prompt: null, active: null, selected: new Set(), historyId: null, history: [], duplicateFields: {}, duplicateSheet: null, detailTab: 'columns' };
+const S = { file: null, profileFile: null, profile: null, prompt: null, active: null, selected: new Set(), historyId: null, savingId: null, pcRun: null, files: [], history: [], duplicateFields: {}, duplicateSheet: null, detailTab: 'columns' };
 let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
 let PQ = 'project_id=' + encodeURIComponent(PROJECT_ID);
 
@@ -551,16 +557,26 @@ const fmt = n => Number(n).toLocaleString();
 
 // ── Upload ────────────────────────────────────────────────────────────
 const drop = document.getElementById('drop');
-document.getElementById('file').addEventListener('change', e => { if (e.target.files[0]) stage(e.target.files[0]); e.target.value = ''; });
+document.getElementById('file').addEventListener('change', e => { if (e.target.files.length) stage([...e.target.files]); e.target.value = ''; });
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) stage(e.dataTransfer.files[0]); });
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) stage([...e.dataTransfer.files]); });
 
-function stage(file) {
-  if (!/\.(xlsx|xls|csv)$/i.test(file.name)) { toast('Upload an .xlsx, .xls or .csv file.', 'error'); return; }
-  S.file = file;
-  S.profileFile = S.profile && file.name === S.profile.filename ? file : null;
-  document.getElementById('drop-label').textContent = `📎 ${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MB)`;
+const mbText = n => `${(n / 1024 / 1024).toFixed(2)} MB`;
+
+function stage(files) {
+  const bad = files.filter(f => !/\.(xlsx|xls|csv)$/i.test(f.name));
+  if (bad.length) toast(`Not an .xlsx, .xls or .csv file: ${bad.map(f => f.name).join(', ')}`, 'error');
+  files = files.filter(f => !bad.includes(f));
+  if (!files.length) return;
+  S.files = files;
+  S.file = files[0];
+  // one file that is the open profile's own file: it can be used for the checks of that profile
+  const own = files.length === 1 && S.profile && files[0].name === S.profile.filename ? files[0] : null;
+  if (own) S.profileFile = own;
+  document.getElementById('drop-label').textContent = files.length === 1
+    ? `📎 ${files[0].name} (${mbText(files[0].size)})`
+    : `📎 ${files.length} files (${mbText(files.reduce((a, f) => a + f.size, 0))}): ${files.map(f => f.name).join(', ')}`;
   document.getElementById('run-btn').disabled = false;
   if (S.profile) { renderCustomDuplicateCheck(); renderPrecheckFile(); }
 }
@@ -590,13 +606,16 @@ function postWithProgress(url, form, onUpload, ctl = {}) {
 const SERVER_LOST = 'The server restarted while this was running (for example after a code change), so the work stopped. Please run it again.';
 
 // onLost(message) is called when the server restarts mid-run: the job is gone and no answer will come
-function startProgress(boxId, label, job, hasUpload, onLost = null) {
-  const box = document.getElementById(boxId), started = performance.now(), share = hasUpload ? UPLOAD_SHARE : 0;
+// opts.startedAt: when the job began (ms since epoch), for a bar picked up again after the page was left;
+// opts.uploaded: its upload is already done
+function startProgress(boxId, label, job, hasUpload, onLost = null, opts = {}) {
+  const box = document.getElementById(boxId), share = hasUpload ? UPLOAD_SHARE : 0;
+  const started = opts.startedAt ? performance.now() - (Date.now() - opts.startedAt) : performance.now();
   box.innerHTML = `<div class="progress-track" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill"></div></div>
     <div class="progress-text muted"><span class="progress-message"></span><span class="progress-numbers" style="white-space:nowrap"></span></div>`;
   const el = name => box.querySelector('.progress-' + name);
-  let step = { done: 0, until: 0, seconds: 0, message: hasUpload ? 'Uploading' : 'Starting' };
-  let since = started, shown = 0, uploaded = !hasUpload, running = true, server = null;
+  let step = { done: 0, until: 0, seconds: 0, message: opts.uploaded ? 'Working on the server' : hasUpload ? 'Uploading' : 'Starting' };
+  let since = performance.now(), shown = 0, uploaded = !hasUpload || Boolean(opts.uploaded), running = true, server = null;
   const clock = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
   const set = next => { if (next.message !== step.message || next.done !== step.done) since = performance.now(); step = next; draw(); };
   function draw() {
@@ -633,32 +652,228 @@ function startProgress(boxId, label, job, hasUpload, onLost = null) {
             message: uploaded ? 'File uploaded; starting' : `Uploading ${mb(loaded)} of ${mb(total)} MB` });
     },
     stop() { running = false; clearInterval(timer); box.classList.add('hide'); },
+    show(visible) { if (running) box.classList.toggle('hide', !visible); },
   };
 }
 
-async function runProfile() {
-  if (!S.file) return;
+// Profiling runs as jobs on the server: they go on (and are saved) when this page is left, and the server works on
+// one large file at a time. Every file has a row here; the jobs are remembered and picked up again on return.
+const PROFILE_JOBS_KEY = 'edaProfileJobs';
+const JOBS = [];
+
+function storeJobs() {
+  const kept = JOBS.filter(j => j.job && !j.dismissed).slice(-12).map(j => ({
+    job: j.job, project: PROJECT_ID, filename: j.filename, size: j.size, startedAt: j.startedAt, profileId: j.profileId,
+    opened: Boolean(j.opened) }));
+  localStorage.setItem(PROFILE_JOBS_KEY, JSON.stringify(kept));
+}
+
+function rememberedJobs() {
+  try { return (JSON.parse(localStorage.getItem(PROFILE_JOBS_KEY) || '[]') || []).filter(j => j.project === PROJECT_ID); }
+  catch { return []; }
+}
+
+// Resolves with the finished job; ctl.cancel(message) stops waiting
+async function waitJob(job, ctl) {
+  let stop = null, misses = 0;
+  ctl.cancel = message => { stop = message; };
+  while (true) {
+    if (stop) throw new Error(stop);
+    let answer = null;
+    try { answer = await (await fetch(`/eda/jobs/${encodeURIComponent(job)}`)).json(); misses = 0; }
+    catch { if (++misses > 60) throw new Error('the server does not answer'); }
+    if (stop) throw new Error(stop);
+    const state = answer?.data?.state;
+    if (state === 'done') return answer.data;
+    if (state === 'failed') throw new Error(answer.data.error || 'it failed');
+    if (answer && !answer.data) throw new Error(SERVER_LOST);
+    await new Promise(r => setTimeout(r, 1500));
+  }
+}
+
+function jobRow(j) {
+  let row = document.getElementById('jobrow-' + j.key);
+  if (!row) {
+    row = document.createElement('div');
+    row.className = 'job-row'; row.id = 'jobrow-' + j.key;
+    row.innerHTML = `<div class="job-head"><strong>${esc(j.filename)}</strong><span class="muted">${mbText(j.size)}</span>
+      <span class="job-state muted"></span><span class="job-actions"></span></div><div class="progress hide" id="jobbar-${j.key}"></div>`;
+    document.getElementById('job-list').appendChild(row);
+  }
+  return row;
+}
+
+function renderJob(j) {
+  const row = jobRow(j);
+  const text = {
+    uploading: '', working: '',
+    done: j.saved ? '✓ Profiled and saved to history' : '✓ Profiled — saving to the database…',
+    failed: `✗ ${j.error || 'failed'}`,
+  }[j.state];
+  row.querySelector('.job-state').textContent = text;
+  row.querySelector('.job-state').style.color = j.state === 'failed' ? 'var(--danger, #b00)' : '';
+  const open = j.state === 'done' ? `<button class="job-act primary" onclick="openJob('${j.key}')">Open</button>` : '';
+  const close = ['done', 'failed'].includes(j.state) ? `<button class="job-act" onclick="dismissJob('${j.key}')" title="Remove from this list">✕</button>` : '';
+  row.querySelector('.job-actions').innerHTML = open + close;
+}
+
+function profilingBusy() { return JOBS.some(j => j.state === 'uploading'); }
+
+function setProfilingButton() {
   const btn = document.getElementById('run-btn');
-  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Profiling…';
-  document.getElementById('run-status').textContent = '';
-  const started = performance.now(), job = newJobId(), file = S.file;
-  const ctl = {}, progress = startProgress('progress', 'Profiling progress', job, true, m => ctl.cancel?.(m));
+  if (profilingBusy()) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Uploading…'; }
+  else { btn.disabled = !S.files?.length; btn.textContent = 'Run Profiling'; }
+}
+
+function showFinishedProfile(result, file, took) {
+  S.savingId = result.profile_id;
+  showProfile({ data: result.profile, prompt: result.prompt, history: null }, file);
+  watchSave({ profile_id: result.profile_id }, took);
+}
+
+function openJob(key) {
+  const j = JOBS.find(x => x.key === key);
+  if (!j) return;
+  j.opened = true; storeJobs();
+  const took = `Done in ${((j.finishedAt - j.startedAt) / 1000).toFixed(1)}s`;
+  if (j.result?.profile && !j.saved) showFinishedProfile(j.result, j.file, took);
+  else { openHistory(j.profileId); }
+  document.getElementById('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function dismissJob(key) {
+  const j = JOBS.find(x => x.key === key);
+  if (!j) return;
+  j.dismissed = true;
+  document.getElementById('jobrow-' + key)?.remove();
+  JOBS.splice(JOBS.indexOf(j), 1);
+  storeJobs();
+}
+
+// Waits for one job, then shows it (the first one, if no profile is open) and follows its save
+async function followJob(j, progress, ctl) {
   try {
-    const fd = new FormData();
-    fd.append('file', file); fd.append('project_id', PROJECT_ID); fd.append('job', job);
-    const data = await postWithProgress('/eda/profile', fd, progress.upload, ctl);
-    showProfile(data, file);
-    document.getElementById('run-status').textContent = `Done in ${((performance.now() - started) / 1000).toFixed(1)}s — saved to history`;
-    loadHistory();
+    j.result = await waitJob(j.job, ctl);
+    j.state = 'done'; j.finishedAt = Date.now(); j.saved = Boolean(j.result.saved);
+    renderJob(j);
+    toast(`Profiling of ${j.filename} finished.`, 'success');
+    if (!S.profile && !j.opened) openJob(j.key);    // the first finished file opens by itself, once
+    if (!j.saved) await followSave(j);
   } catch (e) {
-    toast('Profiling failed: ' + e.message, 'error');
+    if (e.message === SERVER_LOST && j.profileId && await inHistory(j.profileId)) {
+      j.state = 'done'; j.saved = true; j.finishedAt = j.finishedAt || Date.now();   // finished and saved while away
+      if (!S.profile && !j.opened) openJob(j.key);
+    } else {
+      j.state = 'failed'; j.error = e.message;
+      toast(`Profiling of ${j.filename} did not finish: ${e.message}`, 'error');
+    }
+    renderJob(j);
   } finally {
     progress.stop();
-    btn.disabled = false; btn.textContent = 'Run Profiling';
+    storeJobs();
+    setProfilingButton();
+  }
+}
+
+async function followSave(j) {
+  for (let misses = 0; misses < 30;) {
+    await new Promise(r => setTimeout(r, 2000));
+    let state;
+    try { state = (await (await fetch(`/eda/save-status/${encodeURIComponent(j.profileId)}`)).json()).data?.state; misses = 0; }
+    catch { misses++; continue; }
+    if (state === 'saving') continue;
+    j.saved = state === 'saved';
+    if (!j.saved) { j.state = 'failed'; j.error = 'profiled, but not saved to history'; }
+    else j.result = null;                     // History has it; no need to keep it in the page
+    renderJob(j);
+    return;
+  }
+}
+
+async function inHistory(profileId) {
+  await loadHistory();
+  return S.history.some(h => h.profile_id === profileId);
+}
+
+async function runProfile() {
+  const files = S.files || [];
+  if (!files.length || profilingBusy()) return;
+  S.files = []; S.file = null;
+  document.getElementById('drop-label').textContent = 'Drop a file here or click to browse';
+  // uploads go one after another; the profiling of each file starts as soon as it is uploaded
+  for (const file of files) {
+    const j = { key: newJobId(), filename: file.name, size: file.size, file, state: 'uploading', startedAt: Date.now() };
+    JOBS.push(j); renderJob(j); setProfilingButton();
+    const ctl = {}, progress = startProgress('jobbar-' + j.key, 'Profiling ' + file.name, j.key, true, m => ctl.cancel?.(m));
+    try {
+      const fd = new FormData();
+      fd.append('file', file); fd.append('project_id', PROJECT_ID); fd.append('job', j.key);
+      const start = await postWithProgress('/eda/profile/start', fd, progress.upload, ctl);
+      j.job = start.job; j.profileId = start.profile_id; j.state = 'working';
+      storeJobs(); renderJob(j);
+      followJob(j, progress, ctl);       // not awaited: the next file uploads meanwhile
+    } catch (e) {
+      progress.stop();
+      j.state = 'failed'; j.error = 'upload failed: ' + e.message; renderJob(j);
+      toast(`Upload of ${file.name} failed: ${e.message}`, 'error');
+    }
+  }
+  setProfilingButton();
+}
+
+// Back on this page: follow the remembered jobs again (or show that they finished)
+function resumeProfileJobs() {
+  for (const saved of rememberedJobs()) {
+    const j = { key: saved.job, job: saved.job, filename: saved.filename, size: saved.size, startedAt: saved.startedAt,
+                profileId: saved.profileId, file: null, state: 'working', opened: saved.opened };
+    JOBS.push(j); renderJob(j);
+    const ctl = {}, progress = startProgress('jobbar-' + j.key, 'Profiling ' + j.filename, j.job, true, m => ctl.cancel?.(m),
+                                             { startedAt: j.startedAt, uploaded: true });
+    followJob(j, progress, ctl);
+  }
+}
+
+// The profile is shown at once; the server stores it in the database meanwhile. Follow that until it is stored.
+async function watchSave(saving, took) {
+  const status = document.getElementById('run-status'), id = saving.profile_id, started = performance.now();
+  const mine = () => S.savingId === id;   // still showing the profile being saved
+  const show = html => { if (mine()) status.innerHTML = html; };
+  show(`${esc(took)} — <span class="spin"></span> saving to the database in the background; you can review the profile meanwhile`);
+  let misses = 0;
+  while (true) {
+    await new Promise(r => setTimeout(r, 2000));
+    let answer;
+    try { answer = await (await fetch(`/eda/save-status/${encodeURIComponent(id)}`)).json(); misses = 0; }
+    catch { if (++misses < 30) continue; answer = { data: { state: 'failed', error: 'the server does not answer' } }; }
+    const state = answer.data?.state;
+    if (state === 'saving') {
+      const secs = Math.round((performance.now() - started) / 1000);
+      show(`${esc(took)} — <span class="spin"></span> saving to the database in the background (${secs}s); you can review the profile meanwhile`);
+      continue;
+    }
+    if (state === 'saved') {
+      const name = answer.data.history?.filename || 'the file';
+      if (mine()) {
+        S.savingId = null; S.historyId = id; S.fileStored = Boolean(answer.data.history?.file_hash);
+        renderPrecheckFile(); renderCustomDuplicateCheck();
+        const download = document.getElementById('q-download');
+        if (S.profile.quality) { download.disabled = false; download.title = ''; }
+        status.textContent = `${took} — ✓ saved to history`;
+      }
+      toast(`Profile of ${name} saved to the database.`, 'success');
+      loadHistory();
+      return;
+    }
+    const why = state === 'failed' ? answer.data.error
+      : 'the server restarted before it was stored';
+    if (mine()) { S.savingId = null; status.textContent = `${took} — not saved to history: ${why}`; }
+    toast(`The profile was not saved to the database: ${why}. Run profiling again to keep it in history.`, 'error');
+    return;
   }
 }
 
 function showProfile(data, sourceFile = null) {
+  if (data.history) S.savingId = null;
   S.profile = data.data; S.prompt = data.prompt; S.historyId = data.history?.profile_id || null;
   S.profileFile = sourceFile;
   S.fileStored = Boolean(data.history?.file_hash);
@@ -900,6 +1115,7 @@ function selectAllDuplicateFields(selected) {
 }
 
 async function runCustomDuplicateCheck() {
+  if (!S.historyId) { toast('The profile is still being saved to the database; this is available once it is saved.', 'error'); return; }
   if (!S.fileStored && !S.profileFile) {
     toast('Select the source file for this profile first.', 'error');
     return;
@@ -1032,6 +1248,7 @@ function renderQualityFilters() {
     return;
   }
   document.getElementById('q-download').disabled = !S.historyId;
+  document.getElementById('q-download').title = S.historyId ? '' : 'Available once the profile is saved to the database';
   Q.severity = 'all';
   const sheets = [...new Set(q.findings.map(f => f.sheet))];
   document.getElementById('q-sheet').innerHTML = '<option value="">All sheets</option>' +
@@ -1168,8 +1385,13 @@ document.addEventListener('click', e => {
 
 function renderPrecheckFile() {
   const ready = S.fileStored || Boolean(S.profileFile);
-  document.getElementById('pc-run-btn').disabled = !ready || !S.historyId;
-  document.getElementById('pc-file-status').textContent = ready
+  const btn = document.getElementById('pc-run-btn'), run = S.pcRun, here = Boolean(run) && run.id === S.historyId;
+  run?.progress.show(here);
+  if (here) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Running…'; }
+  else { btn.textContent = 'Run checks'; btn.disabled = !ready || !S.historyId || Boolean(run); }
+  btn.title = run && !here ? `Checks are running for ${run.filename}; one run at a time` : '';
+  document.getElementById('pc-file-status').textContent = run && !here ? `Checks are running for ${run.filename}; this profile can be checked when they finish.`
+    : S.savingId && !S.historyId ? 'The profile is still being saved to the database; this is available once it is saved.' : ready
     ? (S.fileStored ? 'Uses the saved file; no upload needed.' : `File: ${S.profileFile.name}`)
     : `Select ${S.profile?.filename || 'the profiled file'} once more in the upload box. It is then saved for later runs.`;
 }
@@ -1192,28 +1414,58 @@ async function runPrechecks() {
   if (!material && !rules) { toast('Select material pre-checks, SAP rules or both.', 'error'); return; }
   const allSheets = pcSheetGroups().map(([k]) => k), sheets = pcPickedSheets();
   if (rules && !material && allSheets.length && !sheets.length) { toast('Select at least one rule sheet.', 'error'); return; }
-  const btn = document.getElementById('pc-run-btn'), id = S.historyId;
-  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Running…';
+  const id = S.historyId, filename = S.profile.filename, uploading = !S.fileStored;
   const ctl = {}, job = newJobId();
-  const progress = startProgress('pc-progress', 'Checks progress', job, !S.fileStored, m => ctl.cancel?.(m));
+  const progress = startProgress('pc-progress', 'Checks progress', job, uploading, m => ctl.cancel?.(m));
+  S.pcRun = { id, filename, progress };   // the bar belongs to this profile: hidden while another one is open
+  renderPrecheckFile();
   try {
     const fd = new FormData();
-    if (!S.fileStored) fd.append('file', S.profileFile);
+    if (uploading) fd.append('file', S.profileFile);
     fd.append('project_id', PROJECT_ID);
     fd.append('material', material); fd.append('sap_rules', rules);
     fd.append('domain', document.getElementById('pc-domain').value);
     fd.append('rule_status', document.getElementById('pc-rule-status').value);
     if (rules && sheets.length < allSheets.length) fd.append('rule_sheets', JSON.stringify(sheets));
     fd.append('job', job);
-    const data = await postWithProgress(pcUrl(''), fd, S.fileStored ? () => {} : progress.upload, ctl);
-    if (id === S.historyId) { S.fileStored = true; setPrecheckRun(data.data); renderCustomDuplicateCheck(); }
-    toast('Checks finished.', 'success');
+    await postWithProgress(pcUrl('/start'), fd, uploading ? progress.upload : () => {}, ctl);
+    localStorage.setItem(CHECKS_JOB_KEY, JSON.stringify({ job, id, filename, project: PROJECT_ID, startedAt: Date.now(), uploading }));
   } catch (e) {
-    toast('Checks failed to run: ' + e.message, 'error');
-  } finally {
-    progress.stop();
-    btn.textContent = 'Run checks'; renderPrecheckFile();
+    toast(`Checks for ${filename} failed to start: ` + e.message, 'error');
+    progress.stop(); S.pcRun = null; renderPrecheckFile();
+    return;
   }
+  await followChecks({ job, id, filename }, progress, ctl);
+}
+
+// Run checks also runs as a server job: leaving the page does not stop it, and it is followed again on return
+const CHECKS_JOB_KEY = 'edaChecksJob';
+
+async function followChecks(saved, progress, ctl) {
+  try {
+    const result = await waitJob(saved.job, ctl);
+    const here = saved.id === S.historyId;
+    if (here) { S.fileStored = true; setPrecheckRun(result.run); renderCustomDuplicateCheck(); }
+    toast(here ? 'Checks finished.' : `Checks for ${saved.filename} finished — open it in History to see them.`, 'success');
+  } catch (e) {
+    toast(`Checks for ${saved.filename} did not finish: ` + e.message, 'error');
+  } finally {
+    localStorage.removeItem(CHECKS_JOB_KEY);
+    progress.stop();
+    S.pcRun = null;
+    renderPrecheckFile();
+  }
+}
+
+function resumeChecksJob() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(CHECKS_JOB_KEY) || 'null'); } catch { /* unreadable: nothing to resume */ }
+  if (!saved || saved.project !== PROJECT_ID) return;
+  const ctl = {}, progress = startProgress('pc-progress', 'Checks progress', saved.job, saved.uploading,
+                                           m => ctl.cancel?.(m), { startedAt: saved.startedAt, uploaded: true });
+  S.pcRun = { id: saved.id, filename: saved.filename, progress };
+  renderPrecheckFile();
+  followChecks(saved, progress, ctl);
 }
 
 function setPrecheckRun(run) {
@@ -1491,6 +1743,8 @@ function sendToRules() {
   // /data-profiling?profile=<id> opens that profile, e.g. a file just made on the Normalize page
   const wantedProfile = new URLSearchParams(location.search).get('profile');
   if (wantedProfile) openHistory(wantedProfile);
+  resumeProfileJobs();
+  resumeChecksJob();
   try {
     const r = await (await fetch('/rules/domains?' + PQ)).json();
     const sel = document.getElementById('domain'), runner = document.getElementById('pc-domain');

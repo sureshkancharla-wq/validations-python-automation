@@ -83,7 +83,13 @@ def save_report(profile_id: str, version: str, content: bytes) -> None:
         conn.commit()
 
 
-def save_profile(project_id: str, content: bytes, profile: dict[str, Any], prompt: dict[str, Any]) -> dict[str, Any]:
+def new_profile_id() -> str:
+    return str(uuid.uuid4())[:12]
+
+
+def save_profile(
+    project_id: str, content: bytes, profile: dict[str, Any], prompt: dict[str, Any], profile_id: str | None = None,
+) -> dict[str, Any]:
     sql = f"""
         INSERT INTO eda_profiles
           (profile_id, project_id, filename, file_size, sheet_count, total_rows, total_columns, profile, prompt, file_hash)
@@ -91,7 +97,7 @@ def save_profile(project_id: str, content: bytes, profile: dict[str, Any], promp
         RETURNING {_SUMMARY_COLS}
     """
     params = (
-        str(uuid.uuid4())[:12], project_id, profile["filename"][:300], len(content),
+        profile_id or new_profile_id(), project_id, profile["filename"][:300], len(content),
         profile["sheet_count"], profile["total_rows"], profile["total_columns"], Json(profile), Json(prompt),
     )
     with _conn() as conn:

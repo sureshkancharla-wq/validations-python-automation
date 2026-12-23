@@ -17,6 +17,7 @@ from app.services import sap_fields
 
 QUALITY_ROW_LIMIT = 1_048_576  # rows analyzed per sheet: everything an Excel sheet can hold
 _MAX_EXAMPLES = 5
+_FUZZY_NAMES = 20_000       # distinct names compared for fuzzy duplicates
 _EXCEL_HEADER_OFFSET = 2     # DataFrame index 0 == Excel row 2 (row 1 is the header)
 
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -145,7 +146,7 @@ def map_text(s: pd.Series, fn: Callable[[str], Any]) -> pd.Series:
     """Apply fn once per distinct text — master data repeats the same codes thousands of times."""
     codes, texts = pd.factorize(s)
     results = np.empty(len(texts), dtype=object)
-    results[:] = [fn(v) for v in texts]
+    results[:] = [fn(v) for v in texts.tolist()]   # a plain list: stepping through the Index is much slower
     return pd.Series(results[codes], index=s.index, dtype=object)
 
 
@@ -157,8 +158,9 @@ def _matches(s: pd.Series, rx: re.Pattern[str]) -> pd.Series:
 def _matcher(s: pd.Series) -> Callable[[re.Pattern[str]], pd.Series]:
     """Like _matches for many patterns on the same values: the distinct texts are found only once."""
     codes, texts = pd.factorize(s)
+    items = texts.tolist()
     return lambda rx: pd.Series(
-        np.fromiter((rx.search(t) is not None for t in texts), dtype=bool, count=len(texts))[codes], index=s.index)
+        np.fromiter(map(bool, map(rx.search, items)), dtype=bool, count=len(items))[codes], index=s.index)
 
 
 def _kind(v: Any) -> str:
@@ -664,9 +666,11 @@ def duplicate_key_findings(
         duplicate_groups = int(duplicate_keys.drop_duplicates().shape[0])
         key_label = " + ".join(fields)
         grouped_rows: dict[tuple[Any, ...], list[int]] = {}
-        for index, row in duplicate_keys.iterrows():
-            key = tuple(row[field] for field in fields)
-            grouped_rows.setdefault(key, []).append(int(index) + _EXCEL_HEADER_OFFSET)
+        labels = duplicate_keys.index
+        groups = duplicate_keys.groupby(fields, sort=False).indices
+        for key, positions in sorted(groups.items(), key=lambda kv: kv[1][0]):   # in order of first row
+            key = key if isinstance(key, tuple) else (key,)
+            grouped_rows[key] = [int(labels[p]) + _EXCEL_HEADER_OFFSET for p in positions]
         for key, rows in grouped_rows.items():
             key_values = [
                 f"{field}={_key_display(value)}" for field, value in zip(fields, key)
@@ -691,10 +695,8 @@ def duplicate_key_findings(
                 if sap_table_key else "Confirm the field's table-specific key scope before correcting duplicates"
             )
         else:
-            values = duplicate_keys.apply(
-                lambda row: ", ".join(f"{column}={_display(row[column])}" for column in fields),
-                axis=1,
-            )
+            values = _examples_only(
+                duplicate_keys, lambda row: ", ".join(f"{column}={_display(row[column])}" for column in fields))
             issue = (
                 f"Duplicate SAP key ({key_label}): "
                 f"{int(duplicate_mask.sum()):,} rows across {duplicate_groups:,} duplicate key(s)"
@@ -737,10 +739,8 @@ def potential_business_duplicate_findings(
     findings: list[dict[str, Any]] = []
     report: list[dict[str, Any]] = []
     if name:
-        normalized_name = df[name].map(
-            lambda value: re.sub(r"[^a-z0-9]+", "", str(value).casefold())
-            if pd.notna(value) else ""
-        )
+        names_text = df[name].astype(str).str.casefold().str.replace(r"[^a-z0-9]+", "", regex=True)
+        normalized_name = names_text.where(df[name].notna(), "")
 
         attribute_checks: list[tuple[str, list[str]]] = [
             ("name", [name]),
@@ -758,19 +758,16 @@ def potential_business_duplicate_findings(
                 key_data = pd.DataFrame({field: df[field] for field in fields})
                 key_data[name] = normalized_name
             key_data = key_data[[field for field in key_data.columns if field is not None]]
-            complete = key_data.apply(
-                lambda row: all(pd.notna(value) and str(value).strip() != "" for value in row),
-                axis=1,
-            )
+            complete = pd.Series(True, index=key_data.index)
+            for field in key_data.columns:
+                complete &= _filled(key_data[field])
             duplicate_mask = complete & key_data.duplicated(keep=False)
             if not duplicate_mask.any():
                 continue
             duplicate_data = key_data.loc[duplicate_mask]
             group_count = int(duplicate_data.drop_duplicates().shape[0])
-            values = duplicate_data.apply(
-                lambda row: ", ".join(f"{field}={_display(row[field])}" for field in fields),
-                axis=1,
-            )
+            values = _examples_only(
+                duplicate_data, lambda row: ", ".join(f"{field}={_display(row[field])}" for field in fields))
             affected_rows = [int(index) + _EXCEL_HEADER_OFFSET for index in duplicate_mask[duplicate_mask].index]
             report.append({
                 "fields": fields,
@@ -793,49 +790,56 @@ def potential_business_duplicate_findings(
     # Conservative fuzzy matching for text-based master-data identities.
     # Exact matches are handled above; this section only creates review findings.
     if name:
-        raw_names = df[name].dropna().astype(str).map(str.strip)
+        raw_names = df[name].dropna().astype(str).str.strip()
         raw_names = raw_names[raw_names != ""]
-        normalized_names = raw_names.map(
-            lambda value: re.sub(r"[^a-z0-9]+", "", value.casefold())
-        )
+        normalized_names = raw_names.str.casefold().str.replace(r"[^a-z0-9]+", "", regex=True)
         normalized_names = normalized_names[normalized_names != ""]
 
+        # first raw spelling and row labels of every distinct normalized name, in order of appearance
         representative_names: dict[str, str] = {}
-        for index, normalized in normalized_names.items():
-            representative_names.setdefault(normalized, str(raw_names.loc[index]).strip())
+        name_rows: dict[str, list[Any]] = {}
+        raw_kept = raw_names.loc[normalized_names.index].tolist()
+        for index, normalized, raw in zip(normalized_names.index.tolist(), normalized_names.tolist(), raw_kept):
+            rows = name_rows.get(normalized)
+            if rows is None:
+                representative_names[normalized] = raw
+                rows = name_rows[normalized] = []
+            rows.append(index)
+
+        context_fields = [field for field in (country, city, postal) if field]
+        context_cache: dict[str, set[tuple[str, ...]]] = {}
+
+        def contexts(normalized: str) -> set[tuple[str, ...]]:
+            """Complete (country, city, postal) values of the rows with this name, compared case-blind."""
+            if normalized not in context_cache:
+                found = set()
+                for index in name_rows[normalized]:
+                    cells = [df.at[index, field] for field in context_fields]
+                    if all(pd.notna(c) for c in cells):
+                        found.add(tuple(str(c).strip().casefold() for c in cells))
+                context_cache[normalized] = found
+            return context_cache[normalized]
 
         fuzzy_pairs: list[tuple[str, str, float]] = []
-        unique_normalized = list(representative_names)
+        # The first 500 names are compared with the first _FUZZY_NAMES names (comparing with every name of a
+        # large sheet took hours). Letter counts give, for all names at once, the upper bound of the similarity
+        # that SequenceMatcher.quick_ratio computes; only names that can reach 0.88 are compared in full.
+        unique_normalized = list(representative_names)[:_FUZZY_NAMES]
+        lengths = np.fromiter(map(len, unique_normalized), dtype=np.int64, count=len(unique_normalized))
+        letter_counts = _letter_counts(unique_normalized)
         for left_position, left_normalized in enumerate(unique_normalized[:500]):
             left_name = representative_names[left_normalized]
-            for right_normalized in unique_normalized[left_position + 1:]:
-                if abs(len(left_normalized) - len(right_normalized)) > 6:
-                    continue
-                score = SequenceMatcher(
-                    None, left_normalized, right_normalized, autojunk=False
-                ).ratio()
+            right = slice(left_position + 1, None)
+            shared = np.minimum(letter_counts[right], letter_counts[left_position]).sum(axis=1)
+            total = lengths[right] + lengths[left_position]
+            possible = (np.abs(lengths[right] - lengths[left_position]) <= 6) & (2 * shared >= 0.88 * total)
+            for offset in np.flatnonzero(possible):
+                right_normalized = unique_normalized[left_position + 1 + int(offset)]
+                score = SequenceMatcher(None, left_normalized, right_normalized, autojunk=False).ratio()
                 if score >= 0.88:
                     right_name = representative_names[right_normalized]
-                    context_fields = [field for field in (country, city, postal) if field]
-                    if context_fields:
-                        left_indexes = normalized_names[normalized_names == left_normalized].index
-                        right_indexes = normalized_names[normalized_names == right_normalized].index
-                        shared_context = False
-                        for left_index in left_indexes:
-                            for right_index in right_indexes:
-                                if all(
-                                    pd.notna(df.loc[left_index, field])
-                                    and pd.notna(df.loc[right_index, field])
-                                    and str(df.loc[left_index, field]).strip().casefold()
-                                    == str(df.loc[right_index, field]).strip().casefold()
-                                    for field in context_fields
-                                ):
-                                    shared_context = True
-                                    break
-                            if shared_context:
-                                break
-                        if not shared_context:
-                            continue
+                    if context_fields and not contexts(left_normalized) & contexts(right_normalized):
+                        continue
                     fuzzy_pairs.append((left_name, right_name, score))
                     if len(fuzzy_pairs) >= 50:
                         break
@@ -874,10 +878,8 @@ def potential_business_duplicate_findings(
         duplicate_mask = complete & key_data.duplicated(keep=False)
         if duplicate_mask.any():
             duplicate_data = key_data.loc[duplicate_mask]
-            values = duplicate_data.apply(
-                lambda row: f"{tax}={_display(row[tax])}, {country}={_display(row[country])}",
-                axis=1,
-            )
+            values = _examples_only(
+                duplicate_data, lambda row: f"{tax}={_display(row[tax])}, {country}={_display(row[country])}")
             collector = _Collector(sheet, f"{tax} + {country}", len(df))
             collector.add(
                 "Potential duplicate",
@@ -899,16 +901,59 @@ def _key_display(value: Any) -> str:
     return str(value)
 
 
+def _examples_only(data: pd.DataFrame, label: Callable[[pd.Series], str]) -> pd.Series:
+    """One entry per row of data, with label(row) worked out only for the rows shown as examples.
+    _Collector uses the count and row numbers of every entry but the values of the first few only."""
+    out = pd.Series("", index=data.index, dtype=object)
+    head = data.head(_MAX_EXAMPLES)
+    if len(head):
+        out.iloc[:len(head)] = head.apply(label, axis=1).to_numpy()
+    return out
+
+
+_LETTER_INDEX = {c: i for i, c in enumerate("abcdefghijklmnopqrstuvwxyz0123456789")}
+
+
+def _letter_counts(texts: list[str]) -> np.ndarray:
+    """How often each of a-z and 0-9 occurs in each text (texts hold only those characters)."""
+    counts = np.zeros((len(texts), len(_LETTER_INDEX)), dtype=np.uint16)
+    for row, text in enumerate(texts):
+        for ch in text:
+            counts[row, _LETTER_INDEX[ch]] += 1
+    return counts
+
+
+def _filled(column: pd.Series) -> pd.Series:
+    """True where the cell has a value that is not blank after stripping (as str(value).strip() != "")."""
+    return column.notna() & column.astype(str).str.strip().ne("")
+
+
 def _key_values(series: pd.Series) -> pd.Series:
-    return series.dropna().map(_display).str.strip()
+    """Values as shown (_display), stripped. Text, nearly all of an SAP extract, is done with pandas string
+    methods instead of one Python call per value; other values still go through _display."""
+    values = series.dropna()
+    if values.empty:
+        return values.astype(object)
+    is_text = np.fromiter((type(v) is str for v in values.to_numpy()), bool, len(values))
+    shown = pd.Series(np.empty(len(values), dtype=object), index=values.index)
+    if is_text.any():
+        text = values[is_text]
+        long = text.str.len() > 60
+        shown[is_text] = text.where(~long, text.str.slice(0, 57) + "…")
+    if not is_text.all():
+        shown[~is_text] = values[~is_text].map(_display)
+    return shown.str.strip()
 
 
 def cross_sheet_findings(
     frames: dict[str, pd.DataFrame],
     sheet_profiles: list[dict[str, Any]],
     column_meta: dict[tuple[str, str], dict[str, Any]],
+    on_progress: Any = None,
 ) -> list[dict[str, Any]]:
-    """Same column across sheets: type/length differences and orphan values vs. a key sheet."""
+    """Same column across sheets: type/length differences and orphan values vs. a key sheet.
+
+    on_progress(done, total, column) is called before each shared column is compared."""
     by_name: dict[str, list[tuple[str, str]]] = {}
     for sp in sheet_profiles:
         for c in sp["columns"]:
@@ -916,10 +961,11 @@ def cross_sheet_findings(
                 by_name.setdefault(_norm_name(c["name"]), []).append((sp["name"], c["name"]))
 
     findings: list[dict[str, Any]] = []
-    for occurrences in by_name.values():
-        if len({sheet for sheet, _ in occurrences}) < 2:
-            continue
+    shared = [o for o in by_name.values() if len({sheet for sheet, _ in o}) >= 2]
+    for done, occurrences in enumerate(shared):
         label = occurrences[0][1]
+        if on_progress:
+            on_progress(done, len(shared), label)
         metas = {o: column_meta.get(o, {}) for o in occurrences}
 
         families = {o: m.get("family") for o, m in metas.items() if m.get("family") not in (None, "empty")}
@@ -956,7 +1002,7 @@ def cross_sheet_findings(
             orphan = vals[~vals.isin(key_vals)]
             if orphan.empty:
                 continue
-            pad_only = orphan.map(lambda v: v.lstrip("0") in key_unpadded)
+            pad_only = orphan.str.lstrip("0").isin(key_unpadded)
             coll = _Collector(sheet, str(column), len(vals))
             coll.add("Referential mismatch",
                      f"Values match {key_sheet}.{key_col} only after removing leading zeros (padding differs)",
