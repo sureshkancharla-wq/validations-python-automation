@@ -345,7 +345,8 @@ READ_SECONDS_PER_MB = 1.2
 # profiling costs ~8 µs a cell; starting workers on Windows takes ~2 s, so they pay off from about 4 s of work
 _PARALLEL_FROM_CELLS = 500_000
 _SEND_CELLS = 1_000_000       # larger sheets are not copied into a worker for the whole-row checks
-_COLUMN_SHARE = 0.8            # of the profiling after reading: column checks, then whole-row checks
+_CROSS_FROM = 0.93             # after it: columns shared by several sheets are compared
+_COLUMN_SHARE = 0.75           # of the profiling after reading: column checks, then whole-row checks
 _SECONDS_BEFORE, _SECONDS_COLUMNS, _SECONDS_AFTER, _SECONDS_RELATIONS = 4e-7, 3.2e-6, 1.5e-7, 5e-7    # per cell
 _AHEAD = 6                     # columns finish in groups, so the bar moves on towards the next few
 
@@ -414,7 +415,7 @@ def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] |
                 done += 1
                 progress.report(done / total_columns, f'Sheet "{n}": checked column {done:,} of {total_columns:,}',
                                 min(total_columns, done + _AHEAD) / total_columns, per_column * _AHEAD)
-        with progress.part(_COLUMN_SHARE, 1):
+        with progress.part(_COLUMN_SHARE, _CROSS_FROM):
             checks = _all_sheet_checks(cleaned, code_like, pool, cells / speed)
 
     sheets: list[dict[str, Any]] = []
@@ -425,7 +426,12 @@ def profile_file(content: bytes, filename: str, sheet_metadata: dict[str, Any] |
         sheet["label_row_skipped"] = n in label_rows
         sheets.append(sheet)
         findings.extend(sheet_findings)
-    findings.extend(eda_quality.cross_sheet_findings(cleaned, sheets, column_meta))
+    def compared(done: int, total: int, column: str) -> None:
+        progress.report(done / total, f'Comparing sheets: column "{column}" ({done + 1:,} of {total:,})', (done + 1) / total)
+
+    with progress.part(_READ_SHARE + (1 - _READ_SHARE) * _CROSS_FROM, 1):
+        progress.report(0, "Comparing columns that appear in several sheets", 1)
+        findings.extend(eda_quality.cross_sheet_findings(cleaned, sheets, column_meta, compared))
     findings.sort(key=lambda f: (eda_quality.SEVERITY_ORDER.get(f["severity"], 9), f["sheet"], f["column"]))
     for sheet in sheets:
         sheet["finding_count"] = sum(1 for f in findings if f["sheet"] == sheet["name"])

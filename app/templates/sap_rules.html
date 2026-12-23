@@ -1718,8 +1718,8 @@ async function api(method, path, body = null) {
     opts.body = body;
   }
   const r = await fetch(path, opts);
-  const data = await r.json();
-  if (!r.ok) throw new Error(data.detail || data.message || `HTTP ${r.status}`);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((typeof data.detail === 'string' && data.detail) || data.message || `server answered HTTP ${r.status}`);
   return data;
 }
 
@@ -3343,7 +3343,8 @@ function openDeleteModal(ruleId, ruleName) {
   state.deletingRuleId = ruleId;
   document.getElementById('delete-rule-name').textContent = ruleName;
   document.getElementById('delete-modal').classList.remove('hidden');
-  document.getElementById('confirm-delete-btn').onclick = confirmDelete;
+  const btn = document.getElementById('confirm-delete-btn');
+  btn.onclick = confirmDelete; btn.disabled = false; btn.textContent = 'Delete Rule';
 }
 
 function closeDeleteModal() {
@@ -3356,14 +3357,15 @@ async function confirmDelete() {
   const btn = document.getElementById('confirm-delete-btn');
   btn.disabled = true; btn.textContent = 'Deleting…';
   try {
-    await api('DELETE', `/rules/${state.deletingRuleId}`);
+    await api('DELETE', `/rules/${encodeURIComponent(state.deletingRuleId)}`);
     closeDeleteModal();
     await loadLibraryRules();
     await refreshSidebarCount();
     showToast('Rule deleted.', 'info');
   } catch (e) {
     showToast('Delete failed: ' + e.message, 'error');
-    btn.disabled = false; btn.textContent = 'Delete Rule';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Delete Rule';   // ready for the next delete
   }
 }
 
