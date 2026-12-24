@@ -159,6 +159,24 @@
     .note { padding: .55rem .75rem; border-radius: var(--radius); font-size: .8rem; background: var(--warning-pale); border: 1px solid #f3c99b; }
     .saved { color: var(--success); font-weight: 600; }
     .reports td { font-size: .78rem; }
+    .pick { display: flex; align-items: center; gap: .3rem; min-width: 8rem; padding: .35rem .5rem; border: 1px solid var(--border); border-radius: 6px;
+      background: #fff; font-size: .8rem; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .pick:hover, .pick:focus { border-color: var(--sap-blue); outline: none; }
+    .pick .v { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+    .pick .ph { flex: 1; color: var(--text-muted); }
+    .pick::after { content: '▾'; color: var(--text-muted); font-size: .7rem; }
+    .pick.add { min-width: 9rem; display: inline-flex; }
+    #picker { position: absolute; z-index: 200; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 8px 28px rgba(0,0,0,.18);
+      display: flex; flex-direction: column; max-height: 380px; }
+    #picker input { margin: .5rem; padding: .45rem .6rem; font-size: .82rem; }
+    #picker .count { padding: 0 .65rem .3rem; font-size: .7rem; color: var(--text-muted); }
+    #picker .list { overflow: auto; border-top: 1px solid var(--border-light); }
+    #picker .opt { padding: .35rem .65rem; cursor: pointer; border-bottom: 1px solid var(--border-light); font-size: .78rem; }
+    #picker .opt.on { background: var(--sap-blue-pale); }
+    #picker .opt .n { font-weight: 600; } #picker .opt .f { color: var(--text-muted); font-size: .7rem; margin-left: .35rem; }
+    #picker .opt .m { color: var(--text-muted); font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #picker .opt.cur .n::after { content: ' ✓'; color: var(--success); }
+    #picker mark { background: #fff3b0; padding: 0; }
   </style>
 </head>
 <body>
@@ -240,7 +258,6 @@
         <div><div class="sub" id="cols-a-title">A columns</div><div class="collist" id="cols-a"></div></div>
         <div><div class="sub" id="cols-b-title">B columns</div><div class="collist" id="cols-b"></div></div>
       </div>
-      <datalist id="dl-a"></datalist><datalist id="dl-b"></datalist>
     </div>
   </section>
 
@@ -312,6 +329,7 @@
   </section>
 </main>
 <div id="toast"></div>
+<div id="picker" class="hide"><input type="search" id="picker-q" placeholder="Search by name, meaning or value…" autocomplete="off" aria-label="Search fields" /><div class="count" id="picker-count"></div><div class="list" id="picker-list"></div></div>
 
 <script>
 let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
@@ -390,7 +408,6 @@ function renderSide(side) {
   const s = M.meta.sides[side], ts = tablesOf(side);
   const others = ts.filter(t => !s.main.includes(t.id));
   const mcols = mainColumns(side);
-  const opts = (list, val) => list.map(c => `<option ${c === val ? 'selected' : ''}>${esc(c)}</option>`).join('');
   return `<div class="side">
     <h4><span class="tag ${side}">${side === 'a' ? 'A · already there' : 'B · to load'}</span>
       <input value="${esc(s.label)}" onchange="setLabel('${side}', this.value)" aria-label="System name" /></h4>
@@ -406,13 +423,13 @@ function renderSide(side) {
     ${others.length && mcols.length ? `<div class="sub">Joined tables <span style="text-transform:none;font-weight:400">— e.g. addresses: one row per address</span></div>
       ${s.joins.map((j, k) => { const t = ts.find(x => x.id === j.table); return `<div class="join">
         <select onchange="setJoin('${side}',${k},'table',this.value)">${others.map(o => `<option value="${esc(o.id)}" ${o.id === j.table ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
-        on <select onchange="setJoin('${side}',${k},'left',this.value)"><option value="">main column…</option>${opts(mcols, j.left)}</select>
-        = <select onchange="setJoin('${side}',${k},'right',this.value)"><option value="">its column…</option>${opts(t ? t.columns : [], j.right)}</select>
+        on ${pickBox(j.left, 'main column…', `pickJoin(this,'${side}',${k},'left')`)}
+        = ${pickBox(j.right, 'its column…', `pickJoin(this,'${side}',${k},'right')`)}
         <button class="x" onclick="removeJoin('${side}',${k})">×</button></div>`; }).join('')}
       <div><button class="btn btn-ghost btn-sm" onclick="addJoin('${side}')">+ Join a table</button></div>` : ''}
     ${mcols.length ? `<div class="sub">Record id <span style="text-transform:none;font-weight:400">— shown in results and the cross reference</span></div>
       <div class="chips">${s.id_cols.map((c, k) => `<span class="chip">${esc(c)}<button class="x" onclick="removeId('${side}',${k})">×</button></span>`).join('')}
-        <input list="dl-${side}" placeholder="add column…" style="width:10rem" onchange="addId('${side}', this.value); this.value=''" /></div>` : ''}
+        <span class="pick add" tabindex="0" onclick="pickId(this,'${side}')" onkeydown="pickKey(event,this)"><span class="ph">+ add column…</span></span></div>` : ''}
   </div>`;
 }
 function wireDrops() {
@@ -479,7 +496,6 @@ async function loadColumns() {
   $('map-empty').textContent = 'Reading columns…';
   try { M.cols = (await api(`/match/${cid()}/columns`)).data; }
   catch (e) { M.cols = null; toast(e.message, 'error'); }
-  ['a', 'b'].forEach(s => $('dl-' + s).innerHTML = (M.cols ? M.cols[s].columns : []).map(c => `<option value="${esc(c.name)}">${esc(c.meaning || (c.sample || []).join(' · '))}</option>`).join(''));
   if (M.cols && !M.meta.mapping.length) await suggestMap(true);
   render();
 }
@@ -499,8 +515,8 @@ function renderMap() {
   const rows = M.meta.mapping.map((p, k) => ({ p, k })).filter(({ p }) => !q || matches(q, 'a', p.a) || matches(q, 'b', p.b));
   const ex = (side, name) => { const c = colInfo(side, name); return c ? esc((c.sample || []).slice(0, 2).join(' · ')) : ''; };
   $('map-body').innerHTML = rows.map(({ p, k }) => `<tr class="${p.weight > 0 || p.key ? '' : 'off'}">
-    <td><input list="dl-a" value="${esc(p.a)}" onchange="setPair(${k},'a',this.value)" title="${esc(colInfo('a', p.a)?.meaning || '')}" /></td>
-    <td><input list="dl-b" value="${esc(p.b)}" onchange="setPair(${k},'b',this.value)" title="${esc(colInfo('b', p.b)?.meaning || '')}" /></td>
+    <td>${pickBox(p.a, 'choose ' + esc(labelA()) + ' field…', `pickPair(this,${k},'a')`, colInfo('a', p.a)?.meaning)}</td>
+    <td>${pickBox(p.b, 'choose ' + esc(labelB()) + ' field…', `pickPair(this,${k},'b')`, colInfo('b', p.b)?.meaning)}</td>
     <td><select onchange="setPair(${k},'method',this.value)">${METHODS.map(m => `<option ${m === p.method ? 'selected' : ''}>${m}</option>`).join('')}</select></td>
     <td><select onchange="setPair(${k},'part',this.value)"><option value="record" ${p.part !== 'detail' ? 'selected' : ''}>record</option><option value="detail" ${p.part === 'detail' ? 'selected' : ''}>detail (address)</option></select></td>
     <td><input type="number" class="w" min="0" max="10" step="0.5" value="${p.weight}" onchange="setPair(${k},'weight',Number(this.value))" /></td>
@@ -517,7 +533,7 @@ function renderMap() {
       <span class="n">${esc(c.name)}</span><span class="muted">${c.fill}%</span><span class="m">${esc(c.meaning || (c.sample || []).join(' · '))}</span></div>`).join('') || '<div class="col muted">No column matches.</div>';
   });
 }
-function setPair(k, key, v) { M.meta.mapping[k][key] = v; delete M.meta.mapping[k].why; if (key === 'weight' || key === 'key') renderMap(); saveSoon(); }
+function setPair(k, key, v) { M.meta.mapping[k][key] = v; delete M.meta.mapping[k].why; if (['weight', 'key', 'a', 'b'].includes(key)) renderMap(); saveSoon(); }
 function removePair(k) { M.meta.mapping.splice(k, 1); renderMap(); saveSoon(); }
 function addPair(a = '', b = '') { M.meta.mapping.push({ a, b, method: 'text', part: 'record', weight: 1, key: false }); renderMap(); }
 function pickColumn(side, name) {
@@ -534,6 +550,72 @@ async function suggestMap(quiet = false) {
     else if (!quiet) toast('No pairs found: map the fields by hand.', 'error');
   } catch (e) { toast(e.message, 'error'); }
   btn.disabled = false; renderMap();
+}
+
+// ── Field picker: a searchable list for choosing a column ──
+const P = { items: [], shown: [], on: 0, pick: null, anchor: null, current: '' };
+function pickBox(value, placeholder, onclick, title = '') {
+  return `<span class="pick" tabindex="0" title="${esc(title || value || '')}" onclick="${onclick}" onkeydown="pickKey(event,this)">${value ? `<span class="v">${esc(value)}</span>` : `<span class="ph">${placeholder}</span>`}</span>`;
+}
+function pickKey(e, el) { if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); el.click(); } }
+function sideItems(side) { return (M.cols?.[side].columns || []).map(c => ({ name: c.name, fill: c.fill, meaning: c.meaning, sample: c.sample || [] })); }
+function openPicker(anchor, items, current, pick) {
+  Object.assign(P, { items, pick, anchor, current: current || '', on: 0 });
+  const box = $('picker'), r = anchor.getBoundingClientRect();
+  box.classList.remove('hide');
+  const width = Math.max(r.width, 380);
+  box.style.width = width + 'px';
+  box.style.left = Math.max(8, Math.min(r.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - width - 8)) + 'px';
+  const below = window.innerHeight - r.bottom > 300 || r.top < 300;
+  box.style.top = (below ? r.bottom + window.scrollY + 4 : r.top + window.scrollY - Math.min(380, box.offsetHeight || 380) - 4) + 'px';
+  $('picker-q').value = ''; filterPicker(); $('picker-q').focus();
+}
+function closePicker() { $('picker').classList.add('hide'); P.anchor?.focus?.(); P.pick = null; P.anchor = null; }
+function hl(text, words) {
+  let out = esc(text);
+  words.forEach(w => { if (w) out = out.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/&/g, '&amp;'), 'gi'), m => `<mark>${m}</mark>`); });
+  return out;
+}
+function filterPicker() {
+  const q = $('picker-q').value.trim().toLowerCase(), words = q.split(/\s+/).filter(Boolean);
+  const scored = [];
+  for (const it of P.items) {
+    const name = it.name.toLowerCase(), hay = [name, (it.meaning || '').toLowerCase(), it.sample.join(' ').toLowerCase()].join(' \u0001 ');
+    if (!words.every(w => hay.includes(w))) continue;
+    const rank = !q ? 0 : name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : words.every(w => name.includes(w)) ? 3 : (it.meaning || '').toLowerCase().includes(q) ? 4 : 5;
+    scored.push([rank, it]);
+  }
+  scored.sort((a, b) => a[0] - b[0]);
+  P.shown = scored.slice(0, 300).map(x => x[1]);
+  P.on = Math.max(0, P.shown.findIndex(it => it.name === P.current && !q));
+  $('picker-count').textContent = `${scored.length} of ${P.items.length} fields` + (scored.length > 300 ? ' — first 300 shown, type to narrow' : '');
+  renderPicker(words);
+}
+function renderPicker(words = $('picker-q').value.trim().toLowerCase().split(/\s+/).filter(Boolean)) {
+  $('picker-list').innerHTML = P.shown.map((it, i) => `<div class="opt ${i === P.on ? 'on' : ''} ${it.name === P.current ? 'cur' : ''}" data-i="${i}" onmousedown="event.preventDefault(); choosePicked(${i})" onmousemove="if(P.on!==${i}){P.on=${i};renderPicker()}">
+    <span class="n">${hl(it.name, words)}</span>${it.fill != null ? `<span class="f">${it.fill}% filled</span>` : ''}
+    ${it.meaning ? `<div class="m">${hl(it.meaning, words)}</div>` : ''}${it.sample.length ? `<div class="m">e.g. ${hl(it.sample.slice(0, 3).join(' · '), words)}</div>` : ''}</div>`).join('')
+    || '<div class="opt" style="cursor:default;color:var(--text-muted)">No field matches.</div>';
+  $('picker-list').querySelector('.opt.on')?.scrollIntoView({ block: 'nearest' });
+}
+function choosePicked(i) { const it = P.shown[i]; if (!it) return; const fn = P.pick; closePicker(); fn(it.name); }
+$('picker-q').addEventListener('input', filterPicker);
+$('picker-q').addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); P.on = Math.min(P.shown.length - 1, P.on + 1); renderPicker(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); P.on = Math.max(0, P.on - 1); renderPicker(); }
+  else if (e.key === 'Enter') { e.preventDefault(); choosePicked(P.on); }
+  else if (e.key === 'Escape' || e.key === 'Tab') { closePicker(); }
+});
+document.addEventListener('mousedown', e => { if (P.pick && !$('picker').contains(e.target) && !P.anchor?.contains(e.target)) closePicker(); });
+window.addEventListener('resize', () => P.pick && closePicker());
+function pickPair(el, k, side) { openPicker(el, sideItems(side), M.meta.mapping[k][side], v => setPair(k, side, v)); }
+function pickId(el, side) { openPicker(el, sideItems(side).filter(c => !M.meta.sides[side].id_cols.includes(c.name)), '', v => addId(side, v)); }
+function pickJoin(el, side, k, key) {
+  const j = M.meta.sides[side].joins[k];
+  const table = tablesOf(side).find(t => t.id === j.table);
+  const names = key === 'left' ? mainColumns(side) : (table ? table.columns : []);
+  const info = key === 'left' ? Object.fromEntries(sideItems(side).map(c => [c.name, c])) : {};
+  openPicker(el, names.map(n => info[n] || { name: n, sample: [] }), j[key], v => setJoin(side, k, key, v));
 }
 
 // ── Running ──────────────────────────────────────────────────
