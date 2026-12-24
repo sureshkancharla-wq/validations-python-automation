@@ -2,6 +2,7 @@
 __pycache__/
 data/uploads/
 data/outputs/
+data/match/
 .upload_chunks/
 *.pyc
 *.xlsx

@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cross-system match — SAP Data Validation</title>
+  <style>
+    :root {
+      --sap-blue: #0854A0; --sap-blue-dark: #063b75; --sap-blue-pale: #e8f1fb;
+      --success: #107E3E; --success-pale: #e6f4ec;
+      --warning: #DF6E0C; --warning-pale: #fdf1e5;
+      --danger: #B00020; --danger-pale: #fbe8eb;
+      --bg: #F5F6F7; --surface: #fff; --border: #D1D5DB; --border-light: #E9ECEF;
+      --text: #1D2D3E; --text-muted: #556B82;
+      --radius: 8px; --radius-lg: 12px;
+      --shadow: 0 1px 4px rgba(0,0,0,.08), 0 2px 12px rgba(0,0,0,.06);
+      --font: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --mono: 'Cascadia Code', 'Consolas', monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--font); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+    #navbar {
+      height: 56px; background: var(--sap-blue); color: #fff;
+      display: flex; align-items: center; gap: 1rem; padding: 0 1rem;
+      box-shadow: 0 2px 8px rgba(0,0,0,.2); position: sticky; top: 0; z-index: 50;
+    }
+    .nav-brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; white-space: nowrap; }
+    .nav-divider { width: 1px; height: 24px; background: rgba(255,255,255,.2); }
+    .nav-page-tabs { display: flex; align-self: stretch; }
+    .nav-page-tab {
+      display: flex; align-items: center; gap: .32rem; padding: 0 .85rem;
+      font-size: .82rem; font-weight: 500; color: rgba(255,255,255,.55); text-decoration: none;
+      border-bottom: 2.5px solid transparent; white-space: nowrap;
+    }
+    .nav-page-tab.active { color: #fff; border-bottom-color: #fff; }
+    .nav-page-tab:hover:not(.active) { color: rgba(255,255,255,.85); }
+    .project-chip { font-size: .72rem; font-weight: 600; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.25); border-radius: 20px; padding: .2rem .65rem; }
+
+    main { max-width: 1300px; margin: 0 auto; padding: 1.25rem; display: flex; flex-direction: column; gap: 1rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+    .card-head { display: flex; align-items: center; gap: .5rem; padding: .8rem 1rem; border-bottom: 1px solid var(--border-light); flex-wrap: wrap; }
+    .card-head h3 { font-size: .95rem; font-weight: 700; }
+    .card-body { padding: 1rem; }
+    .muted { color: var(--text-muted); font-size: .8rem; }
+    .hide { display: none !important; }
+
+    .btn {
+      display: inline-flex; align-items: center; gap: .35rem; border-radius: var(--radius);
+      padding: .45rem 1rem; font-size: .84rem; font-weight: 600; cursor: pointer; border: 1px solid transparent;
+      font-family: var(--font); transition: all .15s; text-decoration: none;
+    }
+    .btn-primary { background: var(--sap-blue); color: #fff; }
+    .btn-primary:hover { background: var(--sap-blue-dark); }
+    .btn-secondary { background: var(--surface); color: var(--sap-blue); border-color: var(--sap-blue); }
+    .btn-secondary:hover { background: var(--sap-blue-pale); }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .spin { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .file-list { display: flex; flex-direction: column; gap: .4rem; max-height: 300px; overflow: auto; }
+    .file-item { display: flex; align-items: center; gap: .65rem; padding: .55rem .75rem; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+    .file-item:hover { background: #f8fafc; }
+    .file-item.selected { border-color: var(--sap-blue); background: var(--sap-blue-pale); }
+    .file-item .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file-item .meta { margin-left: auto; white-space: nowrap; }
+    .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: .6rem 1.5rem; margin: 1rem 0; }
+    .options label { display: flex; gap: .5rem; align-items: flex-start; font-size: .85rem; cursor: pointer; }
+    .options label input[type=checkbox] { margin-top: .25rem; }
+    .options .hint { display: block; color: var(--text-muted); font-size: .76rem; }
+    .keep { display: flex; flex-direction: column; gap: .3rem; grid-column: 1 / -1; font-size: .85rem; }
+    .keep input { padding: .45rem .6rem; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; }
+    .actions { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+
+    .progress { margin: .75rem 0; }
+    .progress-track { height: 10px; border-radius: 5px; background: #E4EAF1; overflow: hidden; }
+    .progress-fill { height: 100%; width: 0; border-radius: 5px; background: var(--sap-blue); transition: width .3s linear; }
+    .progress-text { display: flex; justify-content: space-between; gap: 1rem; margin-top: .35rem; }
+
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem; margin-bottom: 1rem; }
+    .stat { border: 1px solid var(--border-light); border-radius: var(--radius); padding: .6rem .75rem; background: #fafbfc; }
+    .stat b { display: block; font-size: 1.25rem; }
+    .stat span { color: var(--text-muted); font-size: .76rem; }
+    .tbl-wrap { overflow: auto; max-height: 55vh; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+    thead th {
+      position: sticky; top: 0; z-index: 1; background: var(--sap-blue); color: #fff;
+      font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+      padding: .5rem .55rem; text-align: left; white-space: nowrap;
+    }
+    tbody td { padding: .4rem .55rem; border-bottom: 1px solid var(--border-light); }
+    tbody tr:nth-child(even) td { background: #fafbfc; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .col-name { font-weight: 600; white-space: nowrap; }
+    .filters { display: flex; gap: .6rem; margin-bottom: .6rem; flex-wrap: wrap; }
+    .filters input, .filters select { padding: .4rem .6rem; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; font-size: .82rem; }
+    .done-banner { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; padding: .75rem 1rem; border-radius: var(--radius);
+      background: var(--success-pale); border: 1px solid #b7dfc6; margin-bottom: 1rem; }
+    #toast { position: fixed; bottom: 1.25rem; right: 1.25rem; display: flex; flex-direction: column; gap: .5rem; z-index: 999; }
+    .toast { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--sap-blue); border-radius: var(--radius); padding: .65rem .9rem; font-size: .82rem; box-shadow: var(--shadow); }
+    .toast.error { border-left-color: var(--danger); }
+    .toast.success { border-left-color: var(--success); }
+    .sides { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    @media (max-width: 900px) { .sides { grid-template-columns: 1fr; } }
+    .side { border: 1px solid var(--border); border-radius: var(--radius); padding: .8rem; display: flex; flex-direction: column; gap: .6rem; }
+    .side h4 { font-size: .85rem; display: flex; gap: .5rem; align-items: center; }
+    .side h4 input { font: inherit; font-weight: 700; border: 1px dashed transparent; border-radius: 4px; padding: .1rem .3rem; width: 12rem; }
+    .side h4 input:hover, .side h4 input:focus { border-color: var(--border); }
+    .tag { font-size: .66rem; font-weight: 700; padding: .1rem .45rem; border-radius: 10px; background: var(--sap-blue-pale); color: var(--sap-blue); white-space: nowrap; }
+    .tag.b { background: var(--warning-pale); color: var(--warning); }
+    .drop { border: 1.5px dashed var(--border); border-radius: var(--radius); padding: .7rem; text-align: center; color: var(--text-muted); font-size: .8rem; cursor: pointer; }
+    .drop.over { border-color: var(--sap-blue); background: var(--sap-blue-pale); }
+    .tables { display: flex; flex-direction: column; gap: .3rem; }
+    .trow { display: flex; align-items: center; gap: .5rem; font-size: .8rem; padding: .35rem .5rem; border: 1px solid var(--border-light); border-radius: 6px; }
+    .trow .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .x { border: none; background: none; color: var(--text-muted); cursor: pointer; font-size: 1rem; line-height: 1; padding: 0 .2rem; }
+    .x:hover { color: var(--danger); }
+    .sub { font-size: .76rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
+    .join { display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; font-size: .8rem; }
+    select, input[type=text], input[type=number], input[type=search], input:not([type]) { padding: .35rem .5rem; border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: .8rem; background: #fff; }
+    .chips { display: flex; gap: .3rem; flex-wrap: wrap; align-items: center; }
+    .chip { display: inline-flex; gap: .25rem; align-items: center; font-size: .74rem; background: #eef2f6; border-radius: 12px; padding: .1rem .5rem; }
+    .btn-sm { padding: .25rem .6rem; font-size: .76rem; }
+    .btn-ghost { background: none; color: var(--sap-blue); border: none; padding: .25rem .4rem; }
+    .map td { vertical-align: top; }
+    .map input, .map select { width: 100%; min-width: 0; }
+    .map .w { width: 4rem; }
+    .map tr.off td { opacity: .55; }
+    .sample { color: var(--text-muted); font-size: .72rem; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1rem; }
+    .collist { max-height: 260px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius); }
+    .col { display: flex; gap: .5rem; padding: .3rem .55rem; border-bottom: 1px solid var(--border-light); font-size: .78rem; cursor: pointer; align-items: baseline; }
+    .col:hover { background: var(--sap-blue-pale); }
+    .col.used { opacity: .5; }
+    .col .n { font-weight: 600; white-space: nowrap; }
+    .col .m { min-width: 0; color: var(--text-muted); font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .stat { cursor: pointer; }
+    .stat.on { border-color: var(--sap-blue); background: var(--sap-blue-pale); }
+    .stat.exists b { color: var(--success); } .stat.new_detail b { color: #6a4bc4; } .stat.review b { color: var(--warning); } .stat.new b { color: var(--sap-blue); }
+    .st { font-size: .68rem; font-weight: 700; padding: .1rem .45rem; border-radius: 10px; white-space: nowrap; }
+    .st.exists { background: var(--success-pale); color: var(--success); }
+    .st.new_detail { background: #efeafb; color: #6a4bc4; }
+    .st.review { background: var(--warning-pale); color: var(--warning); }
+    .st.new { background: var(--sap-blue-pale); color: var(--sap-blue); }
+    .res td { vertical-align: top; }
+    .res tr.main { cursor: pointer; }
+    .res tr.detail td { background: #f8fafc !important; }
+    .cmp { width: 100%; font-size: .76rem; }
+    .cmp td { padding: .2rem .4rem; border-bottom: 1px solid var(--border-light); }
+    .sim { font-weight: 700; }
+    .sim.hi { color: var(--success); } .sim.mid { color: var(--warning); } .sim.lo { color: var(--danger); }
+    .decide { display: flex; gap: .3rem; flex-wrap: wrap; margin-top: .5rem; }
+    .pager { display: flex; gap: .5rem; align-items: center; justify-content: flex-end; margin-top: .5rem; }
+    .found { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    .found > div { max-height: 480px; overflow: auto; }
+    .cols > div { min-width: 0; }
+    .hit { border-bottom: 1px solid var(--border-light); padding: .35rem 0; font-size: .78rem; }
+    .hit .src { color: var(--text-muted); font-size: .7rem; }
+    .kv b { font-weight: 600; color: var(--text-muted); }
+    .note { padding: .55rem .75rem; border-radius: var(--radius); font-size: .8rem; background: var(--warning-pale); border: 1px solid #f3c99b; }
+    .saved { color: var(--success); font-weight: 600; }
+    .reports td { font-size: .78rem; }
+  </style>
+</head>
+<body>
+<header id="navbar">
+  <div class="nav-brand">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3M9 12h6M12 9l3 3-3 3"/></svg>
+    Cross-system match
+  </div>
+  <div class="nav-divider"></div>
+  <nav class="nav-page-tabs">
+    <a href="/" class="nav-page-tab">Data Validation</a>
+    <a href="/sap-rules" class="nav-page-tab">SAP Rules</a>
+    <a href="/data-profiling" class="nav-page-tab">Data Profiling</a>
+    <a href="/normalize" class="nav-page-tab">Normalize</a>
+    <a href="/cross-match" class="nav-page-tab active">Cross-system match</a>
+    <a href="/excel-to-postgres" class="nav-page-tab">Excel → PostgreSQL</a>
+    <a href="/validate" class="nav-page-tab">Run Validation</a>
+  </nav>
+  <div class="nav-divider"></div>
+  <span class="project-chip" id="project-chip" title="Active project (switch it on the SAP Rules page)">Project: …</span>
+</header>
+
+<main>
+  <!-- 1. Comparison and files -->
+  <section class="card">
+    <div class="card-head">
+      <h3>1. Comparison</h3>
+      <span class="muted">— find the records of one system that are already in another (customers, vendors, any text data)</span>
+    </div>
+    <div class="card-body">
+      <div class="actions" style="margin-bottom:.8rem">
+        <select id="cmp-select" onchange="openComparison(this.value)" aria-label="Comparison"></select>
+        <button class="btn btn-secondary btn-sm" onclick="showNew(true)">+ New comparison</button>
+        <button class="btn btn-ghost btn-sm hide" id="cmp-delete" onclick="deleteComparison()">Delete</button>
+      </div>
+      <div class="actions hide" id="new-form" style="margin-bottom:.8rem">
+        <input id="new-name" placeholder="Name, e.g. Customers ECC vs IFS" style="width:18rem" />
+        <input id="new-a" placeholder="Existing system (A), e.g. ECC" />
+        <input id="new-b" placeholder="System to load (B), e.g. IFS" />
+        <button class="btn btn-primary btn-sm" onclick="createComparison()">Create</button>
+        <button class="btn btn-ghost btn-sm" onclick="showNew(false)">Cancel</button>
+      </div>
+      <div id="sides" class="sides hide"></div>
+      <p class="muted" id="no-cmp">Create a comparison to start. A is the system the data is already in (e.g. ECC); B is the system whose records you may load (e.g. IFS).</p>
+    </div>
+  </section>
+
+  <!-- 2. Field map -->
+  <section class="card hide" id="map-card">
+    <div class="card-head">
+      <h3>2. Field map</h3>
+      <span class="muted">— which field of A is which field of B, and how to compare it</span>
+    </div>
+    <div class="card-body">
+      <div class="filters">
+        <input type="search" id="map-search" placeholder="Search fields: name, meaning or a value…" oninput="renderMap()" style="width:20rem" aria-label="Search fields" />
+        <button class="btn btn-secondary btn-sm" id="suggest-btn" onclick="suggestMap()">✦ Suggest map</button>
+        <button class="btn btn-secondary btn-sm" onclick="addPair()">+ Add pair</button>
+        <span class="muted" id="map-saved"></span>
+      </div>
+      <div class="tbl-wrap" style="max-height:none">
+        <table class="map">
+          <thead><tr><th id="th-a">A field</th><th id="th-b">B field</th><th>Compare as</th><th>Describes</th><th>Weight</th><th title="Equal values mean the same record, whatever the rest (tax number, old account number)">Key</th><th>Examples</th><th></th></tr></thead>
+          <tbody id="map-body"></tbody>
+        </table>
+      </div>
+      <div class="muted" id="map-empty" style="padding:.5rem 0"></div>
+      <details style="margin-top:.6rem"><summary class="muted" style="cursor:pointer">How fields are compared</summary>
+        <div class="muted" style="padding:.4rem 0 0 1rem;line-height:1.7">
+          <b>name</b>: word by word in any order; legal forms (GmbH, Ltd, Pvt, Inc…) and punctuation ignored; small typos allowed; rare words count most.<br>
+          <b>address</b>: like name, and Street/St/Str/Strasse, Road/Rd… are the same; different house numbers make addresses different.<br>
+          <b>text</b>: like name, nothing removed. <b>exact</b>: same value (case, spaces and leading zeros ignored).
+          <b>code</b>: same letters and digits (DE 123-456 = DE123456). <b>number</b>: digits only, last 9 compared (phones).<br>
+          <b>Describes</b>: <i>record</i> fields decide whether the record exists; <i>detail</i> fields (street, postcode) decide whether this address exists for it.
+          A record found with a different detail is "Exists, new detail": load only the address.<br>
+          <b>Key</b>: equal values (both filled) mean the same record. A value only one system holds counts neither way.
+        </div></details>
+      <div class="cols">
+        <div><div class="sub" id="cols-a-title">A columns</div><div class="collist" id="cols-a"></div></div>
+        <div><div class="sub" id="cols-b-title">B columns</div><div class="collist" id="cols-b"></div></div>
+      </div>
+      <datalist id="dl-a"></datalist><datalist id="dl-b"></datalist>
+    </div>
+  </section>
+
+  <!-- 3. Run -->
+  <section class="card hide" id="run-card">
+    <div class="card-head"><h3>3. Match</h3><span class="muted" id="run-sub"></span></div>
+    <div class="card-body">
+      <div class="actions">
+        <label class="muted">Same record from score <input type="number" id="set-match" min="1" max="100" style="width:4.5rem" onchange="saveSetup()" /></label>
+        <label class="muted">Review from score <input type="number" id="set-review" min="0" max="100" style="width:4.5rem" onchange="saveSetup()" /></label>
+        <button class="btn btn-primary" id="run-btn" onclick="runMatch()">Run match</button>
+        <span class="muted" id="run-status"></span>
+      </div>
+      <div class="progress hide" id="progress">
+        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+        <div class="progress-text"><span class="muted" id="progress-msg"></span><span class="muted" id="progress-pct"></span></div>
+      </div>
+      <div class="note hide" id="stale-note" style="margin-top:.6rem">Files, tables or the field map changed since the last run — run the match again to update the results.</div>
+    </div>
+  </section>
+
+  <!-- 4. Results -->
+  <section class="card hide" id="res-card">
+    <div class="card-head">
+      <h3>4. Results</h3><span class="muted" id="res-sub"></span>
+      <span style="margin-left:auto" class="actions">
+        <span class="muted" id="report-state"></span>
+        <a class="btn btn-secondary btn-sm" id="dl-report">⇩ Report (Excel)</a>
+        <a class="btn btn-secondary btn-sm" id="dl-load">⇩ Load file</a>
+        <button class="btn btn-secondary btn-sm" onclick="storeReport()" title="Store the report as it is now, with your review decisions">Save report now</button>
+      </span>
+    </div>
+    <div class="card-body">
+      <div class="stats" id="stats"></div>
+      <div class="filters">
+        <input type="search" id="res-q" placeholder="Search results (id, name, address…)" oninput="debounce(loadRows, 350)()" style="width:20rem" aria-label="Search results" />
+        <select id="res-sort" onchange="M.offset=0;loadRows()" aria-label="Sort">
+          <option value="">File order</option><option value="-score">Lowest score first</option><option value="score">Highest score first</option>
+        </select>
+        <button class="btn btn-ghost btn-sm hide" id="bulk-same" onclick="bulkDecide('same')">Mark all shown as same</button>
+        <button class="btn btn-ghost btn-sm hide" id="bulk-diff" onclick="bulkDecide('different')">Mark all shown as different</button>
+      </div>
+      <div class="tbl-wrap">
+        <table class="res">
+          <thead><tr><th>Status</th><th class="num">Score</th><th id="rh-b">B record</th><th id="rh-a">Best match in A</th><th>Why</th></tr></thead>
+          <tbody id="res-body"></tbody>
+        </table>
+      </div>
+      <div class="pager"><span class="muted" id="pager-text"></span>
+        <button class="btn btn-secondary btn-sm" onclick="page(-1)">‹ Prev</button><button class="btn btn-secondary btn-sm" onclick="page(1)">Next ›</button></div>
+      <div style="margin-top:1rem">
+        <div class="sub" style="margin-bottom:.35rem">Stored reports</div>
+        <div id="reports" class="muted">—</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Search -->
+  <section class="card hide" id="search-card">
+    <div class="card-head"><h3>Search both systems</h3><span class="muted">— is this customer / vendor in A, in B, or both?</span></div>
+    <div class="card-body">
+      <div class="filters">
+        <input type="search" id="s-q" placeholder="Name, id, street, tax number…" style="width:22rem" onkeydown="if(event.key==='Enter')searchBoth()" aria-label="Search text" />
+        <select id="s-scope" aria-label="Columns searched"><option value="mapped">Mapped and id columns</option><option value="all">All columns</option></select>
+        <button class="btn btn-primary btn-sm" onclick="searchBoth()">Search</button>
+      </div>
+      <div class="found" id="found"></div>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
+const M = { list: [], meta: null, summary: null, cols: null, status: '', offset: 0, limit: 50, open: new Set(), server: null };
+const METHODS = ['name', 'address', 'text', 'exact', 'code', 'number'];
+const LABEL = { exists: 'Exists — skip', new_detail: 'Exists, new detail', review: 'Review', new: 'New — load' };
+const SERVER_LOST = 'The server restarted while the match was running, so it stopped. Please run it again.';
+
+function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function toast(msg, type = 'info') {
+  const t = document.createElement('div'); t.className = `toast ${type}`; t.textContent = msg;
+  document.getElementById('toast').appendChild(t); setTimeout(() => t.remove(), 5000);
+}
+const fmt = n => Number(n || 0).toLocaleString();
+const $ = id => document.getElementById(id);
+const timers = {};
+function debounce(fn, ms) { return (...a) => { clearTimeout(timers[fn.name]); timers[fn.name] = setTimeout(() => fn(...a), ms); }; }
+async function api(url, opts = {}) {
+  const r = await fetch(url, opts);
+  let body = null;
+  try { body = await r.json(); } catch (_) { throw new Error(`server answered HTTP ${r.status}`); }
+  if (!r.ok || body.status === 'error') throw new Error(body.detail || body.message || `HTTP ${r.status}`);
+  if (body.server) M.server = M.server || body.server;
+  return body;
+}
+const cid = () => M.meta?.id;
+const labelA = () => M.meta?.sides.a.label || 'A';
+const labelB = () => M.meta?.sides.b.label || 'B';
+
+// ── Comparisons ──────────────────────────────────────────────
+async function loadList(select) {
+  M.list = (await api('/match/comparisons?project_id=' + encodeURIComponent(PROJECT_ID))).data || [];
+  const sel = $('cmp-select');
+  sel.innerHTML = '<option value="">— choose a comparison —</option>' + M.list.map(c =>
+    `<option value="${c.id}">${esc(c.name)} (${esc(c.labels[0])} ↔ ${esc(c.labels[1])})</option>`).join('');
+  const want = select || localStorage.getItem('matchComparison');
+  if (want && M.list.some(c => c.id === want)) { sel.value = want; await openComparison(want); }
+  else if (!M.list.length) showNew(true);
+}
+function showNew(on) { $('new-form').classList.toggle('hide', !on); if (on) $('new-name').focus(); }
+async function createComparison() {
+  const body = { name: $('new-name').value, label_a: $('new-a').value, label_b: $('new-b').value, project_id: PROJECT_ID };
+  try {
+    const meta = (await api('/match/comparisons', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).data;
+    showNew(false); ['new-name', 'new-a', 'new-b'].forEach(i => $(i).value = '');
+    await loadList(meta.id);
+  } catch (e) { toast(e.message, 'error'); }
+}
+async function deleteComparison() {
+  if (!cid() || !confirm(`Delete the comparison "${M.meta.name}" with its files, results and stored reports?`)) return;
+  try { await api('/match/' + cid(), { method: 'DELETE' }); localStorage.removeItem('matchComparison'); M.meta = null; render(); await loadList(); }
+  catch (e) { toast(e.message, 'error'); }
+}
+async function openComparison(id) {
+  if (!id) { M.meta = null; render(); return; }
+  localStorage.setItem('matchComparison', id);
+  try {
+    const body = await api('/match/' + id);
+    M.meta = body.data; M.summary = body.summary; M.cols = null; M.status = ''; M.offset = 0; M.open.clear();
+    render();
+    loadColumns();
+    if (M.summary) { loadRows(); loadReports(); }
+    resumeJob();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ── Files and tables of each side ────────────────────────────
+function tablesOf(side) { return M.meta.sides[side].files.flatMap(f => f.tables.map(t => ({ ...t, file: f }))); }
+function mainColumns(side) {
+  const s = M.meta.sides[side], ts = tablesOf(side);
+  const cols = new Set();
+  ts.filter(t => s.main.includes(t.id)).forEach(t => t.columns.forEach(c => cols.add(c)));
+  return [...cols];
+}
+function renderSide(side) {
+  const s = M.meta.sides[side], ts = tablesOf(side);
+  const others = ts.filter(t => !s.main.includes(t.id));
+  const mcols = mainColumns(side);
+  const opts = (list, val) => list.map(c => `<option ${c === val ? 'selected' : ''}>${esc(c)}</option>`).join('');
+  return `<div class="side">
+    <h4><span class="tag ${side}">${side === 'a' ? 'A · already there' : 'B · to load'}</span>
+      <input value="${esc(s.label)}" onchange="setLabel('${side}', this.value)" aria-label="System name" /></h4>
+    <label class="drop" id="drop-${side}">Drop or choose files — txt, csv, tsv, Excel (several at once)
+      <input type="file" multiple accept=".txt,.csv,.tsv,.dat,.prn,.xlsx,.xls,.xlsm" class="hide" onchange="upload('${side}', this.files); this.value=''" /></label>
+    <div class="muted hide" id="up-${side}"><span class="spin" style="border-color:#ccd;border-top-color:var(--sap-blue);display:inline-block;vertical-align:middle"></span> Reading files…</div>
+    ${ts.length ? `<div class="sub">Tables <span style="text-transform:none;font-weight:400">— tick the main table(s); several ticked are stacked (an export split in parts)</span></div>
+    <div class="tables">${ts.map(t => `<div class="trow">
+      <input type="checkbox" ${s.main.includes(t.id) ? 'checked' : ''} onchange="toggleMain('${side}','${esc(t.id)}',this.checked)" title="Main table" />
+      <span class="name" title="${esc(t.label)}">${esc(t.label)}</span>
+      <span class="muted">${fmt(t.rows)} rows · ${t.columns.length} cols</span>
+      <button class="x" title="Remove file" onclick="removeFile('${side}','${t.file.id}')">×</button></div>`).join('')}</div>` : ''}
+    ${others.length && mcols.length ? `<div class="sub">Joined tables <span style="text-transform:none;font-weight:400">— e.g. addresses: one row per address</span></div>
+      ${s.joins.map((j, k) => { const t = ts.find(x => x.id === j.table); return `<div class="join">
+        <select onchange="setJoin('${side}',${k},'table',this.value)">${others.map(o => `<option value="${esc(o.id)}" ${o.id === j.table ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+        on <select onchange="setJoin('${side}',${k},'left',this.value)"><option value="">main column…</option>${opts(mcols, j.left)}</select>
+        = <select onchange="setJoin('${side}',${k},'right',this.value)"><option value="">its column…</option>${opts(t ? t.columns : [], j.right)}</select>
+        <button class="x" onclick="removeJoin('${side}',${k})">×</button></div>`; }).join('')}
+      <div><button class="btn btn-ghost btn-sm" onclick="addJoin('${side}')">+ Join a table</button></div>` : ''}
+    ${mcols.length ? `<div class="sub">Record id <span style="text-transform:none;font-weight:400">— shown in results and the cross reference</span></div>
+      <div class="chips">${s.id_cols.map((c, k) => `<span class="chip">${esc(c)}<button class="x" onclick="removeId('${side}',${k})">×</button></span>`).join('')}
+        <input list="dl-${side}" placeholder="add column…" style="width:10rem" onchange="addId('${side}', this.value); this.value=''" /></div>` : ''}
+  </div>`;
+}
+function wireDrops() {
+  ['a', 'b'].forEach(side => {
+    const d = $('drop-' + side); if (!d) return;
+    d.addEventListener('dragover', e => { e.preventDefault(); d.classList.add('over'); });
+    d.addEventListener('dragleave', () => d.classList.remove('over'));
+    d.addEventListener('drop', e => { e.preventDefault(); d.classList.remove('over'); upload(side, e.dataTransfer.files); });
+  });
+}
+async function upload(side, files) {
+  if (!files || !files.length) return;
+  const fd = new FormData(); [...files].forEach(f => fd.append('files', f));
+  $('up-' + side).classList.remove('hide');
+  try {
+    const body = await api(`/match/${cid()}/files/${side}`, { method: 'POST', body: fd });
+    M.meta = body.data; (body.errors || []).forEach(e => toast(e, 'error'));
+    render(); loadColumns();
+  } catch (e) { toast(e.message, 'error'); $('up-' + side)?.classList.add('hide'); }
+}
+async function removeFile(side, fid) {
+  try { M.meta = (await api(`/match/${cid()}/files/${side}/${fid}`, { method: 'DELETE' })).data; render(); loadColumns(); }
+  catch (e) { toast(e.message, 'error'); }
+}
+function setLabel(side, v) { M.meta.sides[side].label = v.trim() || M.meta.sides[side].label; saveSetup(); render(); }
+function toggleMain(side, id, on) {
+  const s = M.meta.sides[side];
+  s.main = on ? [...s.main, id] : s.main.filter(x => x !== id);
+  s.joins = s.joins.filter(j => !s.main.includes(j.table));
+  saveSetup(true);
+}
+function addJoin(side) {
+  const s = M.meta.sides[side], other = tablesOf(side).find(t => !s.main.includes(t.id));
+  if (!other) return;
+  s.joins.push({ table: other.id, left: '', right: '' }); render();
+}
+function setJoin(side, k, key, v) { M.meta.sides[side].joins[k][key] = v; const j = M.meta.sides[side].joins[k]; if (key === 'table') j.right = ''; render(); if (j.table && j.left && j.right) saveSetup(true); }
+function removeJoin(side, k) { M.meta.sides[side].joins.splice(k, 1); saveSetup(true); }
+function addId(side, v) { if (!v) return; const s = M.meta.sides[side]; if (!s.id_cols.includes(v)) s.id_cols.push(v); saveSetup(); render(); }
+function removeId(side, k) { M.meta.sides[side].id_cols.splice(k, 1); saveSetup(); render(); }
+
+async function saveSetup(columnsChanged = false) {
+  if (!M.meta) return;
+  const m = M.meta;
+  const payload = {
+    sides: Object.fromEntries(['a', 'b'].map(s => [s, { label: m.sides[s].label, main: m.sides[s].main, joins: m.sides[s].joins.filter(j => j.table && j.left && j.right), id_cols: m.sides[s].id_cols }])),
+    mapping: m.mapping.filter(p => p.a && p.b),
+    settings: { match: Number($('set-match').value) || m.settings.match, review: Number($('set-review').value) || 0 },
+  };
+  try {
+    const body = await api(`/match/${cid()}/setup`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const keepDraft = m.mapping.filter(p => !(p.a && p.b));
+    M.meta = body.data; M.meta.mapping.push(...keepDraft); M.summary = body.summary;
+    $('map-saved').textContent = 'Saved ✓';
+    setTimeout(() => $('map-saved').textContent = '', 1500);
+    if (columnsChanged) { render(); loadColumns(); } else renderRunState();
+  } catch (e) { toast(e.message, 'error'); }
+}
+const saveSoon = debounce(saveSetup, 500);
+
+// ── Columns and the field map ────────────────────────────────
+async function loadColumns() {
+  if (!cid() || !M.meta.sides.a.files.length || !M.meta.sides.b.files.length) { M.cols = null; renderMap(); return; }
+  $('map-empty').textContent = 'Reading columns…';
+  try { M.cols = (await api(`/match/${cid()}/columns`)).data; }
+  catch (e) { M.cols = null; toast(e.message, 'error'); }
+  ['a', 'b'].forEach(s => $('dl-' + s).innerHTML = (M.cols ? M.cols[s].columns : []).map(c => `<option value="${esc(c.name)}">${esc(c.meaning || (c.sample || []).join(' · '))}</option>`).join(''));
+  if (M.cols && !M.meta.mapping.length) await suggestMap(true);
+  render();
+}
+function colInfo(side, name) { return M.cols?.[side].columns.find(c => c.name === name); }
+function matches(q, side, name) {
+  if (!q) return true;
+  const c = colInfo(side, name) || { name };
+  return [c.name, c.meaning, ...(c.sample || [])].join(' ').toLowerCase().includes(q);
+}
+function renderMap() {
+  const card = $('map-card');
+  const ready = M.meta && M.meta.sides.a.files.length && M.meta.sides.b.files.length;
+  card.classList.toggle('hide', !ready);
+  if (!ready) return;
+  $('th-a').textContent = labelA() + ' field (A)'; $('th-b').textContent = labelB() + ' field (B)';
+  const q = $('map-search').value.trim().toLowerCase();
+  const rows = M.meta.mapping.map((p, k) => ({ p, k })).filter(({ p }) => !q || matches(q, 'a', p.a) || matches(q, 'b', p.b));
+  const ex = (side, name) => { const c = colInfo(side, name); return c ? esc((c.sample || []).slice(0, 2).join(' · ')) : ''; };
+  $('map-body').innerHTML = rows.map(({ p, k }) => `<tr class="${p.weight > 0 || p.key ? '' : 'off'}">
+    <td><input list="dl-a" value="${esc(p.a)}" onchange="setPair(${k},'a',this.value)" title="${esc(colInfo('a', p.a)?.meaning || '')}" /></td>
+    <td><input list="dl-b" value="${esc(p.b)}" onchange="setPair(${k},'b',this.value)" title="${esc(colInfo('b', p.b)?.meaning || '')}" /></td>
+    <td><select onchange="setPair(${k},'method',this.value)">${METHODS.map(m => `<option ${m === p.method ? 'selected' : ''}>${m}</option>`).join('')}</select></td>
+    <td><select onchange="setPair(${k},'part',this.value)"><option value="record" ${p.part !== 'detail' ? 'selected' : ''}>record</option><option value="detail" ${p.part === 'detail' ? 'selected' : ''}>detail (address)</option></select></td>
+    <td><input type="number" class="w" min="0" max="10" step="0.5" value="${p.weight}" onchange="setPair(${k},'weight',Number(this.value))" /></td>
+    <td style="text-align:center"><input type="checkbox" ${p.key ? 'checked' : ''} onchange="setPair(${k},'key',this.checked)" /></td>
+    <td><div class="sample" title="${ex('a', p.a)}">A: ${ex('a', p.a)}</div><div class="sample" title="${ex('b', p.b)}">B: ${ex('b', p.b)}</div>
+      ${p.why ? `<div class="sample">suggested: ${esc(p.why)}</div>` : ''}</td>
+    <td><button class="x" title="Remove pair" onclick="removePair(${k})">×</button></td></tr>`).join('');
+  $('map-empty').textContent = !M.cols ? 'Reading columns…' : !M.meta.mapping.length ? 'No pairs yet: click ✦ Suggest map, or click a column below.' : (rows.length ? '' : 'No pair matches the search.');
+  ['a', 'b'].forEach(side => {
+    const used = new Set(M.meta.mapping.map(p => p[side]));
+    const list = (M.cols?.[side].columns || []).filter(c => matches(q, side, c.name));
+    $(`cols-${side}-title`).textContent = `${side === 'a' ? labelA() : labelB()} columns (${side.toUpperCase()}) — ${fmt(M.cols?.[side].rows)} rows · click to map`;
+    $('cols-' + side).innerHTML = list.map(c => `<div class="col ${used.has(c.name) ? 'used' : ''}" onclick="pickColumn('${side}', ${JSON.stringify(c.name).replace(/"/g, '&quot;')})" title="${esc(c.meaning)}">
+      <span class="n">${esc(c.name)}</span><span class="muted">${c.fill}%</span><span class="m">${esc(c.meaning || (c.sample || []).join(' · '))}</span></div>`).join('') || '<div class="col muted">No column matches.</div>';
+  });
+}
+function setPair(k, key, v) { M.meta.mapping[k][key] = v; delete M.meta.mapping[k].why; if (key === 'weight' || key === 'key') renderMap(); saveSoon(); }
+function removePair(k) { M.meta.mapping.splice(k, 1); renderMap(); saveSoon(); }
+function addPair(a = '', b = '') { M.meta.mapping.push({ a, b, method: 'text', part: 'record', weight: 1, key: false }); renderMap(); }
+function pickColumn(side, name) {
+  const open = M.meta.mapping.find(p => !p[side]);
+  if (open) open[side] = name; else addPair(side === 'a' ? name : '', side === 'b' ? name : '');
+  renderMap(); saveSoon();
+}
+async function suggestMap(quiet = false) {
+  if (!quiet && M.meta.mapping.length && !confirm('Replace the current field map with the suggestion?')) return;
+  const btn = $('suggest-btn'); btn.disabled = true;
+  try {
+    const s = (await api(`/match/${cid()}/suggest`, { method: 'POST' })).data || [];
+    if (s.length) { M.meta.mapping = s; await saveSetup(); toast(`${s.length} field pairs suggested — check them, then run the match`, 'success'); }
+    else if (!quiet) toast('No pairs found: map the fields by hand.', 'error');
+  } catch (e) { toast(e.message, 'error'); }
+  btn.disabled = false; renderMap();
+}
+
+// ── Running ──────────────────────────────────────────────────
+function renderRunState() {
+  const ready = M.meta && M.meta.mapping.some(p => p.a && p.b);
+  $('run-card').classList.toggle('hide', !M.meta || !M.meta.sides.a.files.length || !M.meta.sides.b.files.length);
+  $('run-btn').disabled = !ready || !!M.job;
+  $('set-match').value = M.meta?.settings.match ?? 90; $('set-review').value = M.meta?.settings.review ?? 70;
+  $('run-sub').textContent = `— every ${labelB()} row gets its most similar ${labelA()} row`;
+  $('stale-note').classList.toggle('hide', !(M.summary && M.summary.stale));
+  const lr = M.summary?.last_run;
+  if (!M.job) $('run-status').textContent = !ready ? 'Map at least one field pair first.' : lr ? `Last run ${new Date(lr.at * 1000).toLocaleString()}: ${fmt(lr.rows_b)} ${labelB()} rows against ${fmt(lr.rows_a)} ${labelA()} rows in ${lr.seconds} s` : '';
+}
+async function runMatch() {
+  try {
+    await saveSetup();
+    const { job } = (await api(`/match/${cid()}/run`, { method: 'POST' })).data;
+    localStorage.setItem('matchJob:' + cid(), JSON.stringify({ job, server: M.server }));
+    followJob(job, M.server);
+  } catch (e) { toast(e.message, 'error'); }
+}
+function resumeJob() {
+  const saved = JSON.parse(localStorage.getItem('matchJob:' + cid()) || 'null');
+  if (saved) followJob(saved.job, saved.server, true);
+}
+async function followJob(job, server, resumed = false) {
+  const forCid = cid();
+  M.job = job; renderRunState();
+  $('progress').classList.remove('hide');
+  $('run-status').textContent = resumed ? 'Working on the server…' : '';
+  while (cid() === forCid) {
+    let body;
+    try { body = await api('/match/jobs/' + job); } catch (_) { await new Promise(r => setTimeout(r, 2000)); continue; }
+    const st = body.data, p = body.progress;
+    if (!st) {
+      if (server && body.server !== server) toast(SERVER_LOST, 'error');
+      break;
+    }
+    if (p) {
+      $('progress-fill').style.width = Math.round(100 * p.done) + '%';
+      $('progress-msg').textContent = p.message; $('progress-pct').textContent = Math.round(100 * p.done) + '%';
+    } else if (st.state === 'queued') $('progress-msg').textContent = `Waiting — position ${st.position} in line`;
+    if (st.state === 'failed') { toast(st.error, 'error'); $('run-status').textContent = st.error; break; }
+    if (st.state === 'done') {
+      M.summary = st.summary; M.offset = 0;
+      showReportState(st.report);
+      if (st.report?.state === 'saving') { followReport(job, forCid); }
+      else localStorage.removeItem('matchJob:' + forCid);
+      if (!resumed || true) toast('Match finished', 'success');
+      loadRows(); loadReports();
+      break;
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  if (cid() === forCid) { M.job = null; $('progress').classList.add('hide'); renderRunState(); renderResults(); }
+}
+async function followReport(job, forCid) {
+  for (let i = 0; i < 900 && cid() === forCid; i++) {
+    await new Promise(r => setTimeout(r, 1500));
+    let st; try { st = (await api('/match/jobs/' + job)).data; } catch (_) { continue; }
+    if (!st) break;
+    if (st.report?.state !== 'saving') { showReportState(st.report); loadReports(); break; }
+  }
+  localStorage.removeItem('matchJob:' + forCid);
+}
+function showReportState(r) {
+  const el = $('report-state');
+  if (!r) { el.textContent = ''; return; }
+  el.innerHTML = r.state === 'saving' ? '<span class="spin" style="border-color:#ccd;border-top-color:var(--sap-blue);display:inline-block;vertical-align:middle"></span> storing the report in the database…'
+    : r.state === 'saved' ? '<span class="saved">✓ report stored in the database</span>'
+    : `<span style="color:var(--danger)">report not stored: ${esc(r.error || '')}</span>`;
+}
+
+// ── Results ──────────────────────────────────────────────────
+function renderResults() {
+  const s = M.summary, card = $('res-card');
+  card.classList.toggle('hide', !s);
+  $('search-card').classList.toggle('hide', !(M.meta && M.meta.sides.a.files.length && M.meta.sides.b.files.length));
+  if (!s) return;
+  $('res-sub').textContent = `— ${labelB()} rows compared with ${labelA()}`;
+  $('rh-a').textContent = `Best match in ${labelA()}`; $('rh-b').textContent = `${labelB()} record`;
+  $('dl-report').href = `/match/${cid()}/download`; $('dl-load').href = `/match/${cid()}/download?what=load`;
+  const c = s.counts, tiles = [
+    ['', 'All rows', Object.values(c).reduce((a, b) => a + b, 0)],
+    ['exists', `Exist in ${labelA()} — skip`, c.exists], ['new_detail', 'Exist, new address/detail — load detail only', c.new_detail],
+    ['review', 'Review — not sure', c.review], ['new', `New — load into ${labelA()}`, c.new],
+    ['shared_a', `${labelB()} rows sharing one ${labelA()} record`, s.shared_a],
+  ];
+  $('stats').innerHTML = tiles.map(([k, label, n]) => `<div class="stat ${k} ${M.status === k ? 'on' : ''}" onclick="M.status='${k}';M.offset=0;loadRows();renderResults()"><b>${fmt(n)}</b><span>${esc(label)}</span></div>`).join('')
+    + (s.decided ? `<div class="stat" style="cursor:default"><b>${fmt(s.decided)}</b><span>decided by you</span></div>` : '');
+  $('bulk-same').classList.toggle('hide', M.status !== 'review'); $('bulk-diff').classList.toggle('hide', M.status !== 'review');
+}
+async function loadRows() {
+  if (!cid() || !M.summary) return;
+  const q = $('res-q').value.trim();
+  const url = `/match/${cid()}/results?status=${encodeURIComponent(M.status)}&q=${encodeURIComponent(q)}&offset=${M.offset}&limit=${M.limit}&sort=${$('res-sort').value}`;
+  try {
+    const d = (await api(url)).data;
+    M.rows = d.rows; M.total = d.total;
+    if (d.error) toast(d.error, 'error');
+    renderRows();
+  } catch (e) { toast(e.message, 'error'); }
+}
+function simClass(v) { return v == null ? '' : v >= 90 ? 'hi' : v >= 70 ? 'mid' : 'lo'; }
+function renderRows() {
+  const show = (M.rows || []).map(r => {
+    const key = r.fields.find(f => f.part === 'record') || r.fields[0] || {};
+    const main = `<tr class="main" onclick="toggleRow(${r.b_row})">
+      <td><span class="st ${r.final}">${LABEL[r.final]}</span>${r.decision ? '<div class="muted" style="font-size:.7rem">decided by you</div>' : ''}${r.a_hits > 1 ? `<div class="muted" style="font-size:.7rem">${r.a_hits} ${esc(labelB())} rows → this ${esc(labelA())} record</div>` : ''}</td>
+      <td class="num">${r.score ?? ''}</td>
+      <td><b>${esc(r.b_id)}</b><div class="sample">${esc(key.vb || '')}</div></td>
+      <td>${r.a_row >= 0 ? `<b>${esc(r.a_id)}</b><div class="sample">${esc(key.va || '')}</div>` : '<span class="muted">—</span>'}</td>
+      <td class="sample" style="max-width:320px" title="${esc(r.reason)}">${esc(r.reason)}</td></tr>`;
+    if (!M.open.has(r.b_row)) return main;
+    return main + `<tr class="detail"><td colspan="5">
+      <table class="cmp"><tr><th style="background:none;color:var(--text-muted)">${esc(labelB())} field</th><th style="background:none;color:var(--text-muted)">${esc(labelB())} value</th><th style="background:none;color:var(--text-muted)">${esc(labelA())} value</th><th style="background:none;color:var(--text-muted)">${esc(labelA())} field</th><th style="background:none;color:var(--text-muted)">Similar</th></tr>
+      ${r.fields.map(f => `<tr><td class="muted">${esc(f.b)}${f.part === 'detail' ? ' <span class="tag">detail</span>' : ''}</td><td>${esc(f.vb)}</td><td>${esc(f.va)}</td><td class="muted">${esc(f.a)}</td>
+        <td class="sim ${simClass(f.sim)}">${f.sim == null ? '<span class="muted">—</span>' : f.sim + '%'}</td></tr>`).join('')}</table>
+      <div class="muted" style="margin-top:.3rem">${esc(r.b_source)}${r.a_source ? ' · ' + esc(r.a_source) : ''} · record score ${r.record ?? '—'}${r.detail != null ? ', detail score ' + r.detail : ''}${r.second ? ', next best ' + r.second : ''}</div>
+      ${r.a_row >= 0 ? `<div class="decide">
+        <button class="btn btn-secondary btn-sm" onclick="decide(${r.b_row},'same')">✓ Same — skip</button>
+        <button class="btn btn-secondary btn-sm" onclick="decide(${r.b_row},'new_detail')">Same, new address — load address</button>
+        <button class="btn btn-secondary btn-sm" onclick="decide(${r.b_row},'different')">✗ Different — load</button>
+        ${r.decision ? `<button class="btn btn-ghost btn-sm" onclick="decide(${r.b_row},'')">Undo my decision</button>` : ''}</div>` : ''}
+    </td></tr>`;
+  }).join('');
+  $('res-body').innerHTML = show || '<tr><td colspan="5" class="muted">No rows.</td></tr>';
+  const end = Math.min(M.offset + M.limit, M.total);
+  $('pager-text').textContent = M.total ? `${fmt(M.offset + 1)}–${fmt(end)} of ${fmt(M.total)}` : '';
+}
+function toggleRow(br) { M.open.has(br) ? M.open.delete(br) : M.open.add(br); renderRows(); }
+function page(d) { const n = M.offset + d * M.limit; if (n < 0 || n >= M.total) return; M.offset = n; loadRows(); }
+async function decide(br, decision) {
+  try {
+    M.summary = (await api(`/match/${cid()}/decision`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ b_row: br, decision }) })).data;
+    renderResults(); loadRows();
+  } catch (e) { toast(e.message, 'error'); }
+}
+async function bulkDecide(decision) {
+  const rows = (M.rows || []).filter(r => r.a_row >= 0).map(r => r.b_row);
+  if (!rows.length || !confirm(`Mark the ${rows.length} rows on this page as ${decision === 'same' ? 'the same record (skip)' : 'different (load)'}?`)) return;
+  try {
+    M.summary = (await api(`/match/${cid()}/decision`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ b_rows: rows, decision }) })).data;
+    renderResults(); loadRows();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ── Stored reports ───────────────────────────────────────────
+async function loadReports() {
+  if (!cid()) return;
+  try {
+    const body = await api(`/match/${cid()}/reports`);
+    const list = body.data || [];
+    if (body.error) { $('reports').textContent = body.error; return; }
+    $('reports').innerHTML = list.length ? `<table class="reports"><thead><tr><th>Stored</th><th class="num">Exists</th><th class="num">New detail</th><th class="num">Review</th><th class="num">New</th><th>Note</th><th></th></tr></thead><tbody>
+      ${list.map(r => `<tr><td>${new Date(r.created_at).toLocaleString()}</td><td class="num">${fmt(r.counts.exists)}</td><td class="num">${fmt(r.counts.new_detail)}</td><td class="num">${fmt(r.counts.review)}</td><td class="num">${fmt(r.counts.new)}</td>
+        <td class="muted">${esc(r.note)}</td><td><a class="btn btn-ghost btn-sm" href="/match/reports/${r.report_id}/download">⇩ Download</a><button class="x" title="Delete stored report" onclick="deleteReport('${r.report_id}')">×</button></td></tr>`).join('')}</tbody></table>`
+      : 'No stored report yet — one is stored when a run finishes.';
+  } catch (e) { $('reports').textContent = e.message; }
+}
+async function storeReport() {
+  showReportState({ state: 'saving' });
+  try { await api(`/match/${cid()}/reports`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: 'Saved by hand' }) }); showReportState({ state: 'saved' }); loadReports(); }
+  catch (e) { showReportState({ state: 'failed', error: e.message }); }
+}
+async function deleteReport(id) {
+  if (!confirm('Delete this stored report?')) return;
+  try { await api('/match/reports/' + id, { method: 'DELETE' }); loadReports(); } catch (e) { toast(e.message, 'error'); }
+}
+
+// ── Search both systems ──────────────────────────────────────
+async function searchBoth() {
+  const q = $('s-q').value.trim(); if (!q) return;
+  $('found').innerHTML = '<span class="muted">Searching…</span>';
+  try {
+    const d = (await api(`/match/${cid()}/search?q=${encodeURIComponent(q)}&scope=${$('s-scope').value}`)).data;
+    $('found').innerHTML = ['a', 'b'].map(side => {
+      const r = d[side];
+      return `<div><div class="sub">${esc(side === 'a' ? labelA() : labelB())} — ${fmt(r.total)} row${r.total === 1 ? '' : 's'}${r.total > r.rows.length ? ` (first ${r.rows.length})` : ''}</div>
+        ${r.rows.map(h => `<div class="hit">${h.status ? `<span class="st ${h.status}">${LABEL[h.status]}</span> ` : ''}<span class="kv">${Object.entries(h.values).map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(' · ')}</span>
+          <div class="src">${esc(h.source)}</div></div>`).join('') || '<div class="muted">Not found.</div>'}</div>`;
+    }).join('');
+  } catch (e) { $('found').innerHTML = ''; toast(e.message, 'error'); }
+}
+
+// ── Page ─────────────────────────────────────────────────────
+function render() {
+  const has = !!M.meta;
+  $('sides').classList.toggle('hide', !has); $('no-cmp').classList.toggle('hide', has); $('cmp-delete').classList.toggle('hide', !has);
+  if (has) { $('sides').innerHTML = renderSide('a') + renderSide('b'); wireDrops(); }
+  renderMap(); renderRunState(); renderResults();
+  if (!has) ['map-card', 'run-card', 'res-card', 'search-card'].forEach(i => $(i).classList.add('hide'));
+}
+
+(async () => {
+  try {
+    const projects = (await (await fetch('/rules/projects')).json()).data || [];
+    const p = projects.find(x => x.project_id === PROJECT_ID) || projects[0];
+    if (p && p.project_id !== PROJECT_ID) { PROJECT_ID = p.project_id; localStorage.setItem('sapActiveProject', PROJECT_ID); }
+    $('project-chip').textContent = 'Project: ' + (p?.name || '—');
+  } catch (_) {}
+  render();
+  try { await loadList(); } catch (e) { toast(e.message, 'error'); }
+})();
+</script>
+</body>
+</html>

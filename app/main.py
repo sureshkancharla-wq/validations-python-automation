@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.routers import eda, pgload, query, upload
+from app.routers import eda, match, pgload, query, upload
 from app.routers import rules as rules_router
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -28,6 +28,7 @@ app.include_router(query.router)
 app.include_router(rules_router.router)
 app.include_router(eda.router)
 app.include_router(pgload.router)
+app.include_router(match.router)
 
 # Serve the output files so the frontend can download Excel reports
 app.mount("/data", StaticFiles(directory=Path(__file__).resolve().parent.parent / "data"), name="data")
@@ -56,6 +57,11 @@ async def data_profiling_page():
 @app.get("/normalize", response_class=HTMLResponse)
 async def normalize_page():
     return (TEMPLATES_DIR / "normalize.html").read_text(encoding="utf-8")
+
+
+@app.get("/cross-match", response_class=HTMLResponse)
+async def cross_match_page():
+    return (TEMPLATES_DIR / "cross_match.html").read_text(encoding="utf-8")
 
 
 @app.get("/excel-to-postgres", response_class=HTMLResponse)
