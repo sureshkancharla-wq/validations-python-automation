@@ -4,12 +4,17 @@ Generic for any master data compared on text: customers, vendors, materials, ...
 files (txt / csv / Excel). A side is built from its main table(s), stacked when there are several with the same
 layout (an export split into parts), plus tables joined to them (e.g. addresses). The user maps fields of A to
 fields of B, each with a way of comparing (name, address, code, ...), a weight, and whether it describes the record
-or a detail of it (the address). Every B row then gets the most similar A row and a status:
+or a detail of it (the address), and its group. Every B row then gets the most similar A row and a status:
 
-    exists       the record and its detail are in A: no need to load it
-    new_detail   the record is in A, but this detail (address) is not: load only the detail
-    review       similar, not sure: a person decides
-    new          not in A: load it
+    exists        the record and its detail are in A: no need to load it
+    new_detail    the record is in A, but this detail (address) is not: load only the detail
+    other_record  the detail (address) is in A, but under a record whose name differs: a duplicate address?
+    review        similar, not sure: a person decides
+    new           not in A: load it
+
+Fields are put in groups (Name; Address = street, city, region, country, postal code; ...). Every group gets its
+own score, and combinations of a group's fields are tried, so one city written differently or a region only one
+system holds does not hide an address that is otherwise the same.
 
 Only rows that share a rare word or value are compared (blocking), so 100k x 100k rows take seconds, not hours.
 """
@@ -43,11 +48,7 @@ TEXT_SUFFIXES = (".csv", ".txt", ".tsv", ".dat", ".prn")
 EXCEL_SUFFIXES = (".xlsx", ".xls", ".xlsm")
 SUFFIXES = TEXT_SUFFIXES + EXCEL_SUFFIXES
 METHODS = ("name", "address", "text", "exact", "code", "number")
-STATUSES = ("exists", "new_detail", "review", "new")
-STATUS_LABELS = {
-    "exists": "Exists — skip", "new_detail": "Exists, new detail — load the detail only",
-    "review": "Review", "new": "New — load",
-}
+STATUSES = ("exists", "new_detail", "other_record", "review", "new")
 DEFAULT_SETTINGS = {"match": 90, "review": 70}
 READER = 2               # raised when text files are read differently: files read before are read again
 
@@ -546,43 +547,75 @@ def _weigher(table: dict[str, float] | None) -> Weight | None:
     return lambda word: table.get(word, rare)
 
 
-# ── Suggesting the field map ───────────────────────────────────────────────────────────────────────────────
+# ── Field kinds, groups and the field map ──────────────────────────────────────────────────────────────────
 
-# group: (names, method, part, weight, key)
-_GROUPS: dict[str, tuple[set[str], str, str, int, bool]] = {
+# kind: (names, method, weight, key)
+_KINDS: dict[str, tuple[set[str], str, int, bool]] = {
     "name": ({"NAME", "NAME1", "NAMEORG1", "CUSTOMERNAME", "CUSTNAME", "VENDORNAME", "SUPPLIERNAME", "COMPANY",
-              "COMPANYNAME", "BUNAME", "MCOD1", "PARTNERNAME", "ACCOUNTNAME", "FIRMNAME", "BUSINESSNAME",
-              "NAME1TEXT", "SUPPLIER", "CUSTOMER"}, "name", "record", 5, False),
-    "name2": ({"NAME2", "NAMEORG2", "NAMECO", "NAME3", "NAMEORG3"}, "name", "record", 1, False),
+              "COMPANYNAME", "COMPANYNAME1", "COMPANYNAME2", "BUNAME", "MCOD1", "PARTNERNAME", "ACCOUNTNAME",
+              "FIRMNAME", "BUSINESSNAME", "NAME1TEXT", "SUPPLIER", "CUSTOMER"}, "name", 5, False),
+    "name2": ({"NAME2", "NAMEORG2", "NAMECO", "NAME3", "NAMEORG3"}, "name", 1, False),
     "street": ({"STRAS", "STREET", "ADDRESS", "ADDRESS1", "ADDRESSLINE1", "ADDR1", "STREETADDRESS", "STRSUPPL1",
-                "ADDRESSLINE", "STREET1", "LINE1"}, "address", "detail", 2, False),
-    "street2": ({"ADDRESS2", "ADDRESSLINE2", "ADDR2", "STRSUPPL2", "STREET2", "LINE2"}, "address", "detail", 1, False),
-    "house": ({"HOUSENUM1", "HOUSENO", "HAUSN", "HOUSENUMBER", "HNO"}, "code", "detail", 1, False),
+                "ADDRESSLINE", "STREET1", "LINE1"}, "address", 3, False),
+    "street2": ({"ADDRESS2", "ADDRESSLINE2", "ADDR2", "STRSUPPL2", "STREET2", "LINE2"}, "address", 1, False),
+    "house": ({"HOUSENUM1", "HOUSENO", "HAUSN", "HOUSENUMBER", "HNO"}, "code", 1, False),
     "postcode": ({"PSTLZ", "POSTCODE1", "ZIP", "ZIPCODE", "POSTCODE", "POSTALCODE", "PLZ", "PINCODE"},
-                 "code", "detail", 1, False),
-    "city": ({"ORT01", "CITY", "CITY1", "TOWN", "MCOD3", "LOCATION"}, "text", "record", 1, False),
-    "region": ({"REGIO", "REGION", "STATE", "COUNTY", "PROVINCE", "STATECODE"}, "exact", "record", 1, False),
-    "country": ({"LAND1", "COUNTRY", "COUNTRYCODE", "COUNTRYKEY", "COUNTRYID"}, "exact", "record", 1, False),
+                 "code", 2, False),
+    "city": ({"ORT01", "CITY", "CITY1", "TOWN", "MCOD3", "LOCATION"}, "text", 1, False),
+    "region": ({"REGIO", "REGION", "REGIONCODE", "STATE", "COUNTY", "PROVINCE", "STATECODE"}, "exact", 1, False),
+    "country": ({"LAND1", "COUNTRY", "COUNTRYCODE", "COUNTRYKEY", "COUNTRYID"}, "exact", 1, False),
     "tax": ({"STCEG", "VAT", "VATNO", "VATNUMBER", "VATREGNO", "VATID", "TAXID", "TAXNUMBER", "TAXNO", "STCD1",
-             "STCD2", "STCD3", "GSTIN", "GSTNO", "PAN", "EIN", "TAXREGNO"}, "code", "record", 3, True),
+             "STCD2", "STCD3", "GSTIN", "GSTNO", "PAN", "EIN", "TAXREGNO"}, "code", 3, True),
     "phone": ({"TELF1", "TELNUMBER", "PHONE", "PHONENO", "TELEPHONE", "MOBILE", "TEL", "PHONENUMBER"},
-              "number", "record", 1, False),
-    "email": ({"SMTPADDR", "EMAIL", "EMAILADDRESS", "MAIL", "EMAILID"}, "exact", "record", 1, False),
+              "number", 1, False),
+    "email": ({"SMTPADDR", "EMAIL", "EMAILADDRESS", "MAIL", "EMAILID"}, "exact", 1, False),
     "legacy": ({"ALTKN", "OLDNUMBER", "LEGACYID", "LEGACYNO", "EXTERNALID", "OLDID", "PREVIOUSACCOUNT"},
-               "code", "record", 3, True),
+               "code", 3, True),
 }
+GROUP_OF_KIND = {"name": "Name", "name2": "Name", "street": "Address", "street2": "Address", "house": "Address",
+                 "postcode": "Address", "city": "Address", "region": "Address", "country": "Address",
+                 "tax": "Tax & IDs", "legacy": "Tax & IDs", "phone": "Contact", "email": "Contact"}
+DEFAULT_ROLES = {"Name": "record", "Address": "detail", "Tax & IDs": "record", "Contact": "record"}
+_GROUP_ORDER = ["Name", "Tax & IDs", "Address", "Contact"]
 
 
 def _name_key(column: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", column.rsplit(".", 1)[-1].upper())
 
 
-def _group(column: str) -> str | None:
+def _kind(column: str) -> str | None:
     key = _name_key(column)
-    for g, (names, *_rest) in _GROUPS.items():
+    for k, (names, *_rest) in _KINDS.items():
         if key in names:
-            return g
+            return k
     return None
+
+
+def pair_group(m: dict[str, Any]) -> str:
+    """The group of a field pair; pairs saved before groups existed get one from their kind."""
+    if m.get("group"):
+        return str(m["group"])
+    k = _kind(m.get("a") or "") or _kind(m.get("b") or "")
+    if k:
+        return GROUP_OF_KIND[k]
+    return "Address" if m.get("part") == "detail" else "Other"
+
+
+def groups_of(meta: dict[str, Any]) -> list[dict[str, str]]:
+    """Groups in their order, each with its role: `record` groups tell whether the record exists (name, tax
+    number), `detail` groups whether this detail of it exists (address). Groups used by a pair are always there."""
+    out, seen = [], set()
+    for g in meta.get("groups") or []:
+        name = str(g.get("name") or "").strip()
+        if name and name not in seen:
+            seen.add(name)
+            out.append({"name": name, "role": "detail" if g.get("role") == "detail" else "record"})
+    for m in meta.get("mapping") or []:
+        name = pair_group(m)
+        if name not in seen:
+            seen.add(name)
+            out.append({"name": name, "role": DEFAULT_ROLES.get(name, "detail" if m.get("part") == "detail" else "record")})
+    return out
 
 
 def _guess_method(values: pd.Series) -> str:
@@ -615,22 +648,42 @@ def _value_set(values: pd.Series, limit: int = 20_000) -> set[str]:
     return set(norm[norm != ""].tolist()[:limit])
 
 
-def suggest_mapping(a: pd.DataFrame, b: pd.DataFrame) -> list[dict[str, Any]]:
+def describe_pair(a: pd.DataFrame, ca: str, cb: str, why: str = "", score: float = 1.0,
+                  a_set: set[str] | None = None) -> dict[str, Any]:
+    """Method, weight, key and group of a pair of columns, from their kind (or, when unknown, their values)."""
+    k = _kind(ca) or _kind(cb)
+    if k:
+        _names, method, weight, key = _KINDS[k]
+        group = GROUP_OF_KIND[k]
+    else:
+        method, weight, key, group = (_guess_method(a[ca]) if ca in a.columns else "text"), 1, False, "Other"
+        if a_set is not None and "shared values" in why and method in ("code", "exact") \
+                and len(a_set) >= 0.9 * min(len(a), 20_000):
+            key, weight, group = True, 3, "Tax & IDs"        # unique values on both sides: e.g. an old account number
+    return {"a": ca, "b": cb, "method": method, "weight": weight, "key": key, "group": group,
+            "why": why, "confidence": round(100 * score)}
+
+
+def suggest_mapping(a: pd.DataFrame, b: pd.DataFrame, only_a: list[str] | None = None,
+                    only_b: list[str] | None = None) -> list[dict[str, Any]]:
     """Pairs of columns that look like the same field: same kind of name (NAME1 ~ CUSTOMER_NAME, STRAS ~ STREET),
-    or many shared values. Each column is used once, best pairs first."""
-    a_cols, b_cols = data_columns(a), data_columns(b)
+    or many shared values. Each column is used once, best pairs first. only_a / only_b: pair just these columns."""
+    a_cols = [c for c in data_columns(a) if only_a is None or c in only_a]
+    b_cols = [c for c in data_columns(b) if only_b is None or c in only_b]
     a_sets = {c: _value_set(a[c]) for c in a_cols}
     b_sets = {c: _value_set(b[c]) for c in b_cols}
     candidates = []
     for ca in a_cols:
-        ga, ka = _group(ca), _name_key(ca)
+        ga, ka = _kind(ca), _name_key(ca)
         for cb in b_cols:
-            gb, kb = _group(cb), _name_key(cb)
+            gb, kb = _kind(cb), _name_key(cb)
             score, why = 0.0, ""
             if ga and ga == gb:
                 score, why = 0.95, "same kind of field"
             elif ka and ka == kb:
                 score, why = 1.0, "same name"
+            elif ga and gb and ga in ("name", "name2") and gb in ("name", "name2"):
+                score, why = 0.7, "both are names"
             elif ka and kb and min(len(ka), len(kb)) >= 4:
                 r = SequenceMatcher(None, ka, kb).ratio()
                 if r >= 0.85:
@@ -648,24 +701,18 @@ def suggest_mapping(a: pd.DataFrame, b: pd.DataFrame) -> list[dict[str, Any]]:
             continue
         used_a.add(ca)
         used_b.add(cb)
-        g = _group(ca) or _group(cb)
-        if g:
-            _names, method, part, weight, key = _GROUPS[g]
-        else:
-            method, part, weight, key = _guess_method(a[ca]), "record", 1, False
-            if "shared values" in why and method in ("code", "exact") and len(a_sets[ca]) >= 0.9 * min(len(a), 20_000):
-                key, weight = True, 3              # unique values found on both sides: e.g. an old account number
-        out.append({"a": ca, "b": cb, "method": method, "part": part, "weight": weight, "key": key,
-                    "why": why, "confidence": round(100 * score)})
-    order = {g: i for i, g in enumerate(_GROUPS)}
-    return sorted(out, key=lambda m: order.get(_group(m["a"]) or _group(m["b"]) or "", 99))
+        out.append(describe_pair(a, ca, cb, why, score, a_sets[ca]))
+    order = {g: i for i, g in enumerate(_GROUP_ORDER)}
+    return sorted(out, key=lambda m: order.get(m["group"], 99))
 
 
 # ── Matching ───────────────────────────────────────────────────────────────────────────────────────────────
 
-_CANDIDATES = 6          # most promising A rows compared in full for every B row
+_CANDIDATES = 6          # most promising A rows per group compared in full for every B row
 _TOKENS_PER_ROW = 8      # rarest words of a B row used to find them
 _PREFIX = 4              # a word also counts by its first letters, so a typo at the end still finds the row
+_DROP_PENALTY = 3        # points a group loses for each field left out of its best combination
+_KEEP_SHARE = 0.7        # a combination keeps at least this share of the group's weight (the street stays in)
 
 
 def _tokens(norm: list[pd.Series], methods: list[str]) -> list[list[str]]:
@@ -690,8 +737,89 @@ def _tokens(norm: list[pd.Series], methods: list[str]) -> list[list[str]]:
             letters = sorted(w for w in words if not w.isdigit())
             toks.extend(f"{i}&{x}+{y}" for k, x in enumerate(letters) for y in letters[k + 1:])
             toks.extend(f"{i}^{j}={c}^{w}" for j, c in codes for w in letters)
+        if len(codes) > 1:                       # postcode + country together, when there are no words
+            toks.append("|".join(f"{j}={v}" for j, v in codes))
         rows.append(toks)
     return rows
+
+
+class _Finder:
+    """Finds the A rows that share rare words or values with a B row, for the fields of one group."""
+
+    def __init__(self, a_norm: list[pd.Series], b_norm: list[pd.Series], methods: list[str]):
+        a_tokens = _tokens(a_norm, methods)
+        index: dict[str, list[int]] = {}
+        for r, toks in enumerate(a_tokens):
+            for t in toks:
+                index.setdefault(t, []).append(r)
+        n = len(a_norm[0]) if a_norm else 0
+        self.cap = max(200, int(n * 0.002))
+        self.df = {t: len(rows) for t, rows in index.items()}
+        self.postings = {t: np.asarray(rows, dtype=np.int64) for t, rows in index.items() if len(rows) <= 5 * self.cap}
+        self.b_tokens = _tokens(b_norm, methods)
+
+    def find(self, br: int, k: int) -> list[int]:
+        known = sorted((t for t in set(self.b_tokens[br]) if t in self.postings), key=self.df.__getitem__)
+        toks = [t for t in known if self.df[t] <= self.cap][:_TOKENS_PER_ROW]
+        if len(toks) < 2:                        # only common words: the rarest of them, though they find many rows
+            toks = known[:2]
+        if not toks:
+            return []
+        arrays = [self.postings[t] for t in toks]
+        weights = np.repeat([1.0 / np.log2(1 + self.df[t]) + 0.1 for t in toks], [len(x) for x in arrays])
+        rows, inverse = np.unique(np.concatenate(arrays), return_inverse=True)
+        sums = np.bincount(inverse, weights)
+        return rows[np.argsort(-sums, kind="stable")[:k]].tolist()
+
+
+def group_score(items: list[tuple[str, float, float | None, bool]]) -> tuple[float | None, str]:
+    """Score (0-100) of one group for one pair of rows, and a note on how it was reached.
+
+    items: (field, weight, similarity or None when only one system has a value, is key). Fields empty in both
+    systems are left out before. Combinations of the fields are tried: when one field of three or more disagrees
+    (a city written differently, a region one system lacks) the others can still match, if they keep most of the
+    group's weight; each field left out costs a few points. A field only one system fills counts as unknown:
+    the group needs at least half of its weight known to score fully."""
+    present = [(f, w, s) for f, w, s, key in items if s is not None and w > 0]
+    unknown_w = sum(w for f, w, s, key in items if s is None and not key and w > 0)
+    if not present:
+        return None, "no values to compare" if items else ""
+    pw = sum(w for _f, w, _s in present)
+    got = sum(w * s for _f, w, s in present)
+    best, dropped = 100 * got / pw, ""
+    if len(present) >= 3:
+        for f, w, s in present:
+            rest = pw - w
+            if rest >= _KEEP_SHARE * pw and rest > 0:
+                score = 100 * (got - w * s) / rest - _DROP_PENALTY
+                if score > best + 0.01:
+                    best, dropped = score, f
+    coverage = pw / (pw + unknown_w)
+    if coverage < 0.5:
+        best *= coverage / 0.5
+    notes = []
+    if dropped:
+        notes.append(f"matched without {dropped}")
+    missing = [f for f, w, s, key in items if s is None and not key]
+    if missing:
+        notes.append(f"{', '.join(missing)} only in one system")
+    return max(0.0, best), "; ".join(notes)
+
+
+def mark(score: float | None, hi: float, lo: float) -> str:
+    """✓ the same, ~ similar, ✗ different, – nothing to compare."""
+    if score is None or score != score:
+        return "–"
+    return "✓" if score >= hi else "~" if score >= lo else "✗"
+
+
+def classify_one(rec: float | None, det: float | None, has_detail: bool, hi: float, lo: float) -> str:
+    rec = rec or 0.0
+    if rec >= hi:
+        if not has_detail or det is None or det >= hi:
+            return "exists"
+        return "review" if det >= lo else "new_detail"
+    return "review" if rec >= lo else "new"
 
 
 def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> dict[str, Any]:
@@ -702,6 +830,7 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     if not mapping:
         raise ValueError("Map at least one field of the two systems first.")
     settings = {**DEFAULT_SETTINGS, **(meta.get("settings") or {})}
+    hi, lo = float(settings["match"]), float(settings["review"])
     report(0.02, f"Reading {meta['sides']['a']['label']} files")
     a = dataset(cid, meta, "a")
     report(0.12, f"Reading {meta['sides']['b']['label']} files")
@@ -721,71 +850,74 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     b_vals = [s.tolist() for s in b_norm]
     tables = [word_weights([a_vals[i], b_vals[i]]) if methods[i] in FUZZY else None for i in range(len(mapping))]
     weighers = [_weigher(t) for t in tables]
+    weights = [max(0.0, float(m.get("weight") or 0)) for m in mapping]
+
+    groups = groups_of({**meta, "mapping": mapping})
+    members = [[i for i, m in enumerate(mapping) if pair_group(m) == g["name"]] for g in groups]
+    used = [(g, f) for g, f in zip(groups, members) if f]
+    groups, members = [g for g, _f in used], [f for _g, f in used]
+    roles = [g["role"] for g in groups]
+    if "record" not in roles:                    # only addresses compared: they decide whether the record exists
+        roles = ["record"] * len(groups)
+    has_detail = "detail" in roles
+    gweight = [sum(weights[i] for i in f) or 1.0 for f in members]
 
     report(0.3, f"Indexing {len(a):,} {meta['sides']['a']['label']} rows")
-    a_tokens = _tokens(a_norm, methods)
-    index: dict[str, list[int]] = {}
-    for r, toks in enumerate(a_tokens):
-        for t in toks:
-            index.setdefault(t, []).append(r)
-    cap = max(200, int(len(a) * 0.002))
-    df_count = {t: len(rows) for t, rows in index.items()}
-    postings = {t: np.asarray(rows, dtype=np.int64) for t, rows in index.items() if len(rows) <= 5 * cap}
-    del index, a_tokens
-
-    keys = [i for i, m in enumerate(mapping) if m.get("key")]
+    finders = [_Finder([a_norm[i] for i in f], [b_norm[i] for i in f], [methods[i] for i in f]) for f in members]
     key_lookup = []
-    for i in keys:
-        lookup: dict[str, list[int]] = {}
-        for r, v in enumerate(a_vals[i]):
-            if v:
-                lookup.setdefault(v, []).append(r)
-        key_lookup.append((i, lookup))
-
-    parts = [m.get("part") if m.get("part") in ("record", "detail") else "record" for m in mapping]
-    weights = [max(0.0, float(m.get("weight") or 1)) for m in mapping]
-    has_detail = any(p == "detail" and w > 0 for p, w in zip(parts, weights))
+    for i, m in enumerate(mapping):
+        if m.get("key"):
+            lookup: dict[str, list[int]] = {}
+            for r, v in enumerate(a_vals[i]):
+                if v:
+                    lookup.setdefault(v, []).append(r)
+            key_lookup.append((i, lookup))
     cache: dict[tuple[int, str, str], float] = {}
 
-    def score(br: int, ar: int) -> tuple[float | None, float | None, list[float]]:
-        sims = []
-        totals = {"record": [0.0, 0.0], "detail": [0.0, 0.0]}
+    def evaluate(br: int, ar: int, key_field: str | None):
+        sims: list[float | None] = []
         for i in range(len(mapping)):
             va, vb = a_vals[i][ar], b_vals[i][br]
-            if not va and not vb:
-                sims.append(-1.0)
-                continue
             if not va or not vb:
-                if mapping[i].get("key"):               # a tax number one system does not hold says nothing
-                    sims.append(-1.0)
-                    continue
-                sim, w = 0.0, weights[i] * 0.3          # known on one side only: counts, but less
-            else:
-                k = (i, va, vb)
-                sim = cache.get(k)
-                if sim is None:
-                    sim = similarity(va, vb, methods[i], weighers[i])
-                    if len(cache) < 2_000_000:
-                        cache[k] = sim
-                w = weights[i]
-            sims.append(sim)
-            t = totals[parts[i]]
-            t[0] += w * sim
-            t[1] += w
-        rec = 100 * totals["record"][0] / totals["record"][1] if totals["record"][1] else None
-        det = 100 * totals["detail"][0] / totals["detail"][1] if totals["detail"][1] else None
-        return rec, det, sims
+                sims.append(None)
+                continue
+            k = (i, va, vb)
+            s = cache.get(k)
+            if s is None:
+                s = similarity(va, vb, methods[i], weighers[i])
+                if len(cache) < 2_000_000:
+                    cache[k] = s
+            sims.append(s)
+        scores, notes = [], []
+        for f in members:
+            items = [(mapping[i]["b"], weights[i], sims[i], bool(mapping[i].get("key")))
+                     for i in f if a_vals[i][ar] or b_vals[i][br]]
+            sc, note = group_score(items)
+            if key_field and any(mapping[i]["a"] == key_field for i in f):
+                sc, note = 100.0, f"same {key_field}"
+            scores.append(sc)
+            notes.append(note)
 
-    b_tokens = _tokens(b_norm, methods)
-    n = len(b)
+        def avg(role: str) -> float | None:
+            parts = [(gweight[g], s) for g, s in enumerate(scores) if roles[g] == role and s is not None]
+            return sum(w * s for w, s in parts) / sum(w for w, _s in parts) if parts else None
+        rec, det = avg("record"), avg("detail")
+        if key_field:
+            rec = 100.0
+        combined = (rec or 0) if det is None or not has_detail else 0.6 * (rec or 0) + 0.4 * det
+        return combined, rec, det, scores, notes
+
+    n, ng = len(b), len(groups)
     out_a = np.full(n, -1, dtype=np.int64)
-    out_score = np.zeros(n)
-    out_record = np.full(n, np.nan)
-    out_detail = np.full(n, np.nan)
-    out_second = np.zeros(n)
+    out_status = np.full(n, "new", dtype=object)
+    out_score, out_second = np.zeros(n), np.zeros(n)
+    out_record, out_detail = np.full(n, np.nan), np.full(n, np.nan)
+    out_groups = np.full((n, ng), np.nan)
+    out_notes = [[""] * ng for _ in range(n)]
     out_reason = [""] * n
     step = max(1, n // 100)
     started = time.monotonic()
+    per_group = _CANDIDATES if ng == 1 else max(4, _CANDIDATES - 1)
     for br in range(n):
         if br % step == 0:
             left = (time.monotonic() - started) / max(br, 1) * (n - br)
@@ -796,44 +928,49 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
             if v and v in lookup and len(lookup[v]) <= 20:
                 for ar in lookup[v]:
                     found.setdefault(ar, mapping[i]["a"])
-        known = sorted((t for t in set(b_tokens[br]) if t in postings), key=df_count.__getitem__)
-        toks = [t for t in known if df_count[t] <= cap][:_TOKENS_PER_ROW]
-        if len(toks) < 2:                        # only common words: the rarest of them, though they find many rows
-            toks = known[:2]
         cands = list(found)
-        if toks:
-            arrays = [postings[t] for t in toks]
-            weights_t = np.repeat([1.0 / np.log2(1 + df_count[t]) + 0.1 for t in toks], [len(x) for x in arrays])
-            rows, inverse = np.unique(np.concatenate(arrays), return_inverse=True)
-            sums = np.bincount(inverse, weights_t)
-            top = rows[np.argsort(-sums, kind="stable")[:_CANDIDATES]].tolist()
-            cands += [r for r in top if r not in found]
-        best = (-1.0, -1, None, None, "")
+        for finder in finders:
+            cands += [r for r in finder.find(br, per_group) if r not in found and r not in cands]
+        best = None
+        best_det = None
         second = 0.0
         for ar in cands:
-            rec, det, sims = score(br, ar)
-            if ar in found:
-                rec = 100.0
-            combined = (rec or 0) if det is None or not has_detail else 0.6 * (rec or 0) + 0.4 * det
-            if combined > best[0]:
-                second = max(second, best[0])
-                reason = f"same {found[ar]}" if ar in found else ", ".join(
-                    f"{mapping[i]['b']} {round(100 * s)}%" for i, s in enumerate(sims) if s >= 0)
-                best = (combined, ar, rec, det, reason)
+            ev = evaluate(br, ar, found.get(ar))
+            if best is None or ev[0] > best[1][0]:
+                if best is not None:
+                    second = max(second, best[1][0])
+                best = (ar, ev)
             else:
-                second = max(second, combined)
-        if best[1] >= 0:
-            out_a[br], out_score[br], out_second[br], out_reason[br] = best[1], best[0], max(second, 0), best[4]
-            out_record[br] = np.nan if best[2] is None else best[2]
-            out_detail[br] = np.nan if best[3] is None else best[3]
+                second = max(second, ev[0])
+            if has_detail and ev[2] is not None and (best_det is None or ev[2] > best_det[1][2]):
+                best_det = (ar, ev)
+        if best is None:
+            continue
+        ar, (combined, rec, det, scores, notes) = best
+        status = classify_one(rec, det, has_detail, hi, lo)
+        if status == "new" and best_det is not None and best_det[1][2] >= hi:
+            ar, (combined, rec, det, scores, notes) = best_det          # the address is there, under another record
+            status = "other_record"
+        out_a[br], out_status[br], out_score[br], out_second[br] = ar, status, combined, second
+        out_record[br] = np.nan if rec is None else rec
+        out_detail[br] = np.nan if det is None else det
+        out_groups[br] = [np.nan if s is None else s for s in scores]
+        out_notes[br] = notes
+        out_reason[br] = " · ".join(
+            f"{g['name']} {round(s)}%" + (f" ({nt})" if nt else "") if s is not None else f"{g['name']} –"
+            for g, s, nt in zip(groups, scores, notes))
 
     report(0.92, "Deciding what to load")
-    status = classify(out_record, out_detail, out_a, settings, has_detail)
     result = pd.DataFrame({
-        "b_row": np.arange(n), "status": status, "score": out_score.round(1),
+        "b_row": np.arange(n), "status": out_status, "score": out_score.round(1),
         "record": out_record.round(1), "detail": out_detail.round(1), "a_row": out_a,
         "second": out_second.round(1), "reason": out_reason,
     })
+    for g in range(ng):
+        result[f"g{g}"] = out_groups[:, g].round(1)
+        result[f"g{g}_note"] = [row[g] for row in out_notes]
+    result["pattern"] = [" · ".join(f"{grp['name']} {mark(s, hi, lo)}" for grp, s in zip(groups, row))
+                         for row in out_groups.tolist()]
     hits = result.loc[result["status"].isin(["exists", "new_detail"]), "a_row"].value_counts()
     result["a_hits"] = result["a_row"].map(hits).fillna(0).astype(int)
     result.to_pickle(_dir(cid) / "result.pkl")
@@ -841,6 +978,7 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     _words.pop(cid, None)
     meta = get(cid)                                      # decisions may have changed while running
     meta["last_run"] = {"at": time.time(), "rows_a": len(a), "rows_b": n, "has_detail": has_detail,
+                        "groups": [{"name": g["name"], "role": r} for g, r in zip(groups, roles)],
                         "setup": _run_key(meta), "settings": settings,
                         "seconds": round(time.monotonic() - started, 1)}
     save_meta(meta)
@@ -849,33 +987,54 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
 
 
 def _run_key(meta: dict[str, Any]) -> str:
-    return json.dumps([_setup_key(meta["sides"]["a"]), _setup_key(meta["sides"]["b"]), meta["mapping"]], sort_keys=True)
-
-
-def classify(record: np.ndarray, detail: np.ndarray, a_row: np.ndarray, settings: dict[str, Any],
-             has_detail: bool) -> np.ndarray:
-    hi, lo = float(settings["match"]), float(settings["review"])
-    rec = np.nan_to_num(record, nan=0.0)
-    det = np.nan_to_num(detail, nan=100.0)               # no detail known on either side: the record decides
-    status = np.full(len(rec), "new", dtype=object)
-    status[(rec >= lo) & (a_row >= 0)] = "review"
-    same = (rec >= hi) & (a_row >= 0)
-    if has_detail:
-        status[same & (det >= hi)] = "exists"
-        status[same & (det < hi) & (det >= lo)] = "review"
-        status[same & (det < lo)] = "new_detail"
-    else:
-        status[same] = "exists"
-    return status
+    groups = groups_of(meta)
+    return json.dumps([_setup_key(meta["sides"]["a"]), _setup_key(meta["sides"]["b"]),
+                       [{k: v for k, v in m.items() if k not in ("why", "confidence")} for m in meta["mapping"]],
+                       groups, meta.get("settings")], sort_keys=True)
 
 
 # ── Results ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def labels(meta: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Name, meaning and action of each outcome, in the words of this comparison's groups and systems."""
+    run_groups = (meta.get("last_run") or {}).get("groups") or [
+        {"name": g["name"], "role": g["role"]} for g in groups_of(meta)]
+    rec_names = [g["name"] for g in run_groups if g["role"] == "record"]
+    det_names = [g["name"] for g in run_groups if g["role"] == "detail"]
+    by = " or ".join(rec_names) or "its fields"
+    det = " + ".join(det_names)
+    d = det.lower() if det else "detail"
+    la = meta["sides"]["a"]["label"]
+    out = {
+        "exists": {"label": f"Exists — same record, same {d}" if det else "Exists — same record",
+                   "short": "Exists",
+                   "means": f"Found in {la} by {by}" + (f", and the {d} matches too." if det else "."),
+                   "action": "Do not load."},
+        "new_detail": {"label": f"Record exists, {d} is new", "short": f"New {d}",
+                       "means": f"Found in {la} by {by}, but this {d} is not there.",
+                       "action": f"Load only the {d}, under the existing {la} record."},
+        "other_record": {"label": f"{det or 'Detail'} exists under another record", "short": f"{det or 'Detail'} elsewhere",
+                         "means": f"This {d} is in {la}, held by a record whose {by} differs.",
+                         "action": "Check: a duplicate, a renamed record, or a shared address?"},
+        "review": {"label": "Review — similar, not sure", "short": "Review",
+                   "means": "Similar enough to be the same, not enough to be sure.",
+                   "action": "Decide by hand: same or different."},
+        "new": {"label": f"New — not in {la}", "short": "New", "means": f"Nothing similar found in {la}.",
+                "action": f"Load into {la}."},
+    }
+    if not det:
+        out.pop("new_detail")
+        out.pop("other_record")
+    return out
+
 
 def result(cid: str) -> pd.DataFrame | None:
     path = _dir(cid) / "result.pkl"
     if not path.exists():
         return None
     df = pd.read_pickle(path)
+    if "pattern" not in df.columns:                      # a run from before groups
+        df["pattern"] = ""
     meta = get(cid)
     decisions = meta.get("decisions") or {}
     df["decision"] = df["b_row"].astype(str).map(decisions).fillna("")
@@ -892,10 +1051,14 @@ def summary(cid: str) -> dict[str, Any] | None:
     if df is None:
         return None
     counts = df["final"].value_counts()
+    patterns = df.groupby(["pattern", "final"], sort=False).size().reset_index(name="count")
+    patterns = patterns.sort_values("count", ascending=False, kind="stable").head(40)
     return {
         "counts": {s: int(counts.get(s, 0)) for s in STATUSES},
+        "labels": labels(meta),
+        "groups": (meta.get("last_run") or {}).get("groups") or [],
+        "patterns": [{"pattern": p, "final": f, "count": int(c)} for p, f, c in patterns.itertuples(index=False)],
         "decided": int((df["decision"] != "").sum()),
-        "ambiguous": int(((df["final"] == "exists") & (df["second"] >= df["score"] - 2) & (df["second"] > 0)).sum()),
         "shared_a": int((df["a_hits"] > 1).sum()),
         "stale": (meta.get("last_run") or {}).get("setup") != _run_key(meta),
         "last_run": meta.get("last_run"),
@@ -911,8 +1074,8 @@ def _id_text(df: pd.DataFrame, cols: list[str], rows: np.ndarray) -> list[str]:
 
 
 def rows_page(cid: str, status: str = "", q: str = "", offset: int = 0, limit: int = 50,
-              sort: str = "") -> dict[str, Any]:
-    """Result rows with the mapped values of both sides and how similar each pair is."""
+              sort: str = "", pattern: str = "") -> dict[str, Any]:
+    """Result rows, each with its groups: the group's score and, field by field, both values and how similar."""
     meta = get(cid)
     df = result(cid)
     if df is None:
@@ -921,17 +1084,16 @@ def rows_page(cid: str, status: str = "", q: str = "", offset: int = 0, limit: i
     if len(b) != len(df):
         return {"total": 0, "rows": [], "error": "The files changed since the last run: run the match again."}
     view = df
-    if status == "ambiguous":
-        view = view[(view["final"] == "exists") & (view["second"] >= view["score"] - 2) & (view["second"] > 0)]
-    elif status == "shared_a":
+    if status == "shared_a":
         view = view[view["a_hits"] > 1]
     elif status:
         view = view[view["final"] == status]
+    if pattern:
+        view = view[view["pattern"] == pattern]
     if q.strip():
         needle = _base([q])[0]
         mapped_b = [m["b"] for m in meta["mapping"] if m.get("b") in b.columns]
-        cols = list(dict.fromkeys(meta["sides"]["b"]["id_cols"] + mapped_b))
-        cols = [c for c in cols if c in b.columns]
+        cols = [c for c in dict.fromkeys(meta["sides"]["b"]["id_cols"] + mapped_b) if c in b.columns]
         hit = np.zeros(len(b), dtype=bool)
         for c in cols:
             hit |= _base(_as_text(b[c])).str.contains(needle, regex=False).to_numpy()
@@ -956,12 +1118,18 @@ def _word_tables(cid: str) -> list[dict[str, float] | None]:
     return _words[cid]
 
 
+def _clean(v: Any) -> Any:
+    return None if v is None or (isinstance(v, float) and v != v) else v
+
+
 def _row(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, r: dict[str, Any]) -> dict[str, Any]:
     br, ar = int(r["b_row"]), int(r["a_row"])
-    fields = []
     tables = _word_tables(meta["id"])
-    for k, m in enumerate(meta["mapping"]):
-        if m.get("a") not in a.columns or m.get("b") not in b.columns:
+    mapping = [m for m in meta["mapping"] if m.get("a") and m.get("b")]
+    run_groups = (meta.get("last_run") or {}).get("groups") or [{"name": g["name"], "role": g["role"]} for g in groups_of(meta)]
+    by_group: dict[str, list[dict[str, Any]]] = {g["name"]: [] for g in run_groups}
+    for k, m in enumerate(mapping):
+        if m["a"] not in a.columns or m["b"] not in b.columns:
             continue
         method = m.get("method") or "text"
         weigh = _weigher(tables[k]) if k < len(tables) else None
@@ -969,18 +1137,25 @@ def _row(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, r: dict[str, An
         va = _as_text(a[m["a"]].iloc[[ar]])[0] if ar >= 0 else ""
         sim = similarity(normalize(pd.Series([va]), method)[0], normalize(pd.Series([vb]), method)[0], method,
                          weigh) if va and vb else None
-        fields.append({"a": m["a"], "b": m["b"], "va": va, "vb": vb, "part": m.get("part", "record"),
-                       "sim": None if sim is None else round(100 * sim)})
-    clean = lambda v: None if v is None or (isinstance(v, float) and v != v) else v   # noqa: E731
+        by_group.setdefault(pair_group(m), []).append(
+            {"a": m["a"], "b": m["b"], "va": va, "vb": vb, "key": bool(m.get("key")),
+             "sim": None if sim is None else round(100 * sim)})
+    groups = []
+    for g_index, g in enumerate(run_groups):
+        groups.append({"name": g["name"], "role": g["role"], "score": _clean(r.get(f"g{g_index}")),
+                       "note": r.get(f"g{g_index}_note") or "", "fields": by_group.pop(g["name"], [])})
+    for name, fields in by_group.items():                 # grouped differently since the run
+        groups.append({"name": name, "role": "record", "score": None, "note": "not in the last run", "fields": fields})
     return {
         "b_row": br, "a_row": ar, "status": r["status"], "final": r["final"], "decision": r["decision"],
-        "score": clean(r["score"]), "record": clean(r["record"]), "detail": clean(r["detail"]),
-        "second": clean(r["second"]), "reason": r["reason"], "a_hits": int(r["a_hits"]),
+        "score": _clean(r["score"]), "record": _clean(r["record"]), "detail": _clean(r["detail"]),
+        "second": _clean(r["second"]), "reason": r["reason"], "pattern": r.get("pattern", ""),
+        "a_hits": int(r["a_hits"]),
         "b_id": _id_text(b, meta["sides"]["b"]["id_cols"], np.array([br]))[0],
         "a_id": _id_text(a, meta["sides"]["a"]["id_cols"], np.array([ar]))[0] if ar >= 0 else "",
         "b_source": f"{b['_source'].iloc[br]} line {b['_line'].iloc[br]}",
         "a_source": f"{a['_source'].iloc[ar]} line {a['_line'].iloc[ar]}" if ar >= 0 else "",
-        "fields": fields,
+        "groups": groups,
     }
 
 
@@ -1028,8 +1203,35 @@ def search(cid: str, q: str, scope: str = "mapped", limit: int = 50) -> dict[str
     return out
 
 
-def report_frames(cid: str, what: str = "report") -> dict[str, pd.DataFrame]:
-    """Sheets of the Excel download. what=load: only the B rows to load."""
+def field_similarities(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, res: pd.DataFrame) -> list[np.ndarray]:
+    """For every result row and mapped field: how similar the two values are (0-100, NaN when one is empty)."""
+    tables = _word_tables(meta["id"])
+    mapping = [m for m in meta["mapping"] if m.get("a") and m.get("b")]
+    a_rows, b_rows = res["a_row"].to_numpy(), res["b_row"].to_numpy()
+    out = []
+    for k, m in enumerate(mapping):
+        method = m.get("method") or "text"
+        weigh = _weigher(tables[k]) if k < len(tables) else None
+        an = normalize(a[m["a"]], method).tolist() if m["a"] in a.columns else [""] * len(a)
+        bn = normalize(b[m["b"]], method).tolist() if m["b"] in b.columns else [""] * len(b)
+        sims = np.full(len(res), np.nan)
+        cache: dict[tuple[str, str], float] = {}
+        for j, (ar, br) in enumerate(zip(a_rows.tolist(), b_rows.tolist())):
+            if ar < 0:
+                continue
+            va, vb = an[ar], bn[br]
+            if va and vb:
+                key = (va, vb)
+                s = cache.get(key)
+                if s is None:
+                    s = cache[key] = similarity(va, vb, method, weigh)
+                sims[j] = round(100 * s)
+        out.append(sims)
+    return out
+
+
+def load_frame(cid: str) -> pd.DataFrame:
+    """The B rows to load (new, and new detail with the existing A id), with every B column."""
     meta = get(cid)
     res = result(cid)
     if res is None:
@@ -1037,45 +1239,15 @@ def report_frames(cid: str, what: str = "report") -> dict[str, pd.DataFrame]:
     a, b = dataset(cid, meta, "a"), dataset(cid, meta, "b")
     if len(b) != len(res):
         raise ValueError("The files changed since the last run: run the match again.")
-    la, lb = meta["sides"]["a"]["label"], meta["sides"]["b"]["label"]
-    a_rows = res["a_row"].to_numpy()
-    has_a = a_rows >= 0
-    a_id = np.array([""] * len(res), dtype=object)
-    a_id[has_a] = _id_text(a, meta["sides"]["a"]["id_cols"], a_rows[has_a])
-    b_id = _id_text(b, meta["sides"]["b"]["id_cols"], res["b_row"].to_numpy())
-    label = res["final"].map(STATUS_LABELS)
-
+    names = labels(meta)
+    la = meta["sides"]["a"]["label"]
     load = res["final"].isin(["new", "new_detail"]).to_numpy()
-    load_rows = b.iloc[np.flatnonzero(load)][data_columns(b)].reset_index(drop=True)
-    load_rows.insert(0, f"Existing {la} id", a_id[load])
-    load_rows.insert(0, "Status", label[load].to_numpy())
-    if what == "load":
-        return {f"Load into {la}"[:31]: load_rows}
-
-    results = pd.DataFrame({
-        "Status": label, "Score": res["score"], "Record score": res["record"], "Detail score": res["detail"],
-        f"{lb} id": b_id, f"{la} id": a_id, "Why": res["reason"], "Decision": res["decision"],
-        f"{lb} source": (b["_source"].astype(str) + " line " + b["_line"].astype(str)).to_numpy(),
-    })
-    for m in meta["mapping"]:
-        if m.get("a") in a.columns and m.get("b") in b.columns:
-            results[f"{lb}: {m['b']}"] = _as_text(b[m["b"]])
-            va = np.array([""] * len(res), dtype=object)
-            va[has_a] = _as_text(a[m["a"]].iloc[a_rows[has_a]])
-            results[f"{la}: {m['a']}"] = va
-    counts = res["final"].value_counts()
-    summary_rows = [("Comparison", meta["name"]), ("Existing system (A)", la), ("System to load (B)", lb),
-                    (f"{la} rows", len(a)), (f"{lb} rows", len(b))]
-    summary_rows += [(STATUS_LABELS[s], int(counts.get(s, 0))) for s in STATUSES]
-    summary_rows += [("Match from score", meta["settings"].get("match")), ("Review from score", meta["settings"].get("review"))]
-    summary_rows += [(f"Map: {m['b']} → {m['a']}", f"{m.get('method')}, {m.get('part')}, weight {m.get('weight')}"
-                      + (", key" if m.get("key") else "")) for m in meta["mapping"]]
-    xref = res["final"].isin(["exists", "new_detail"]).to_numpy()
-    return {
-        "Summary": pd.DataFrame(summary_rows, columns=["Item", "Value"]),
-        "Results": results,
-        "Review": results[res["final"].to_numpy() == "review"],
-        "Load file": load_rows,
-        "Cross reference": pd.DataFrame({f"{lb} id": np.array(b_id, dtype=object)[xref], f"{la} id": a_id[xref],
-                                         "Status": label[xref].to_numpy(), "Score": res["score"][xref].to_numpy()}),
-    }
+    rows = res[load]
+    a_rows = rows["a_row"].to_numpy()
+    a_id = np.array([""] * len(rows), dtype=object)
+    detail = (rows["final"] == "new_detail").to_numpy() & (a_rows >= 0)
+    a_id[detail] = _id_text(a, meta["sides"]["a"]["id_cols"], a_rows[detail])
+    out = b.iloc[rows["b_row"].to_numpy()][data_columns(b)].reset_index(drop=True)
+    out.insert(0, f"Existing {la} record", a_id)
+    out.insert(0, "Outcome", [names.get(s, {}).get("label", s) for s in rows["final"]])
+    return out

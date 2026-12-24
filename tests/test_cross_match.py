@@ -33,7 +33,8 @@ IFS = ("CUSTOMER_ID;CUSTOMER_NAME;ADDRESS1;ZIP_CODE;CITY;COUNTRY;VAT_NO\n"
        "C2;Muller Maschinenbau AG;Haupt Str. 5;80331;Munich;DE;DE 999-888-777\n"    # exists by tax number
        "C3;Blue Ocean Logistics LLC;Harbour Road 900;60601;Chicago;US;\n"          # exists, new address
        "C4;Gupta Steel Traders;MG Road 7;560001;Bangalore;IN;\n"                    # new
-       "C5;Green Field Farms;Farm Lane 1;10001;New York;US;\n")                     # new
+       "C5;Green Field Farms;Farm Lane 1;10001;New York;US;\n"                      # new
+       "C6;Orange Peak Retail Inc;Lake St. 77;60601;Chicago;US;\n")                 # address of Blue Ocean, other name
 
 
 class ReadTextTests(unittest.TestCase):
@@ -48,7 +49,7 @@ class ReadTextTests(unittest.TestCase):
     def test_tab_semicolon_comma_and_windows_encoding(self):
         self.assertEqual(list(cm.read_text_table(ADRC.encode()).columns), ["ADDRNUMBER", "STREET", "POST_CODE1", "CITY1"])
         df = cm.read_text_table(IFS.replace("Muller", "Müller").encode("cp1252"))
-        self.assertEqual(df.shape, (5, 7))
+        self.assertEqual(df.shape, (6, 7))
         self.assertEqual(df["CUSTOMER_NAME"].iloc[1], "Müller Maschinenbau AG")
         df = cm.read_text_table(b'ID,NAME\n1,"Smith, John"\n2,Jane\n')
         self.assertEqual(df["NAME"].tolist(), ["Smith, John", "Jane"])
@@ -96,9 +97,30 @@ class CompareTests(unittest.TestCase):
         b = pd.DataFrame({"CUSTOMER_ID": ["C1"], "CUSTOMER_NAME": ["x"], "ADDRESS1": ["y"], "ZIP_CODE": ["1"], "VAT_NO": ["DE1"]})
         pairs = {(m["a"], m["b"]): m for m in cm.suggest_mapping(a, b)}
         self.assertIn(("NAME1", "CUSTOMER_NAME"), pairs)
-        self.assertEqual(pairs[("STRAS", "ADDRESS1")]["part"], "detail")
+        self.assertEqual(pairs[("STRAS", "ADDRESS1")]["group"], "Address")
+        self.assertEqual(pairs[("PSTLZ", "ZIP_CODE")]["group"], "Address")
+        self.assertEqual(pairs[("NAME1", "CUSTOMER_NAME")]["group"], "Name")
         self.assertTrue(pairs[("STCEG", "VAT_NO")]["key"])
         self.assertNotIn(("KUNNR", "CUSTOMER_ID"), pairs)                # different numbering in each system
+        only = cm.suggest_mapping(a, b, only_a=["NAME1", "PSTLZ"], only_b=["ZIP_CODE"])
+        self.assertEqual([(m["a"], m["b"]) for m in only], [("PSTLZ", "ZIP_CODE")])
+
+    def test_group_combinations(self):
+        # street, postcode, city agree; city written differently: matched without it
+        score, note = cm.group_score([("STREET", 3, 1.0, False), ("ZIP", 2, 1.0, False), ("CITY", 1, 0.3, False)])
+        self.assertGreaterEqual(score, 95)
+        self.assertIn("without CITY", note)
+        # the street may not be left out: city and postcode alone do not make the same address
+        score, note = cm.group_score([("STREET", 3, 0.2, False), ("ZIP", 2, 1.0, False), ("CITY", 1, 1.0, False)])
+        self.assertLess(score, 70)
+        # a region only one system has is unknown, not different
+        score, note = cm.group_score([("STREET", 3, 1.0, False), ("ZIP", 2, 1.0, False), ("REGION", 1, None, False)])
+        self.assertEqual(round(score), 100)
+        self.assertIn("REGION only in one system", note)
+        # little known: the score is held back
+        score, _ = cm.group_score([("COUNTRY", 1, 1.0, False), ("STREET", 3, None, False), ("ZIP", 2, None, False)])
+        self.assertLess(score, 50)
+        self.assertEqual(cm.group_score([])[0], None)
 
 
 class MatchTests(unittest.TestCase):
@@ -140,7 +162,12 @@ class MatchTests(unittest.TestCase):
         self.assertIn(res.loc[3, "final"], ("new", "review"))
         self.assertNotEqual(res.loc[3, "final"], "exists")              # GUPTA STEEL TRADERS is not SHARMA
         self.assertEqual(res.loc[4, "final"], "new")
-        self.assertEqual(sum(summary["counts"].values()), 5)
+        self.assertEqual(res.loc[5, "final"], "other_record")           # same address as Blue Ocean, other name
+        self.assertEqual(res.loc[5, "a_row"], 3)
+        self.assertEqual(sum(summary["counts"].values()), 6)
+        self.assertEqual([g["name"] for g in summary["groups"]], ["Name", "Tax & IDs", "Address"])
+        self.assertTrue(any(p["final"] == "other_record" and "Address ✓" in p["pattern"] for p in summary["patterns"]))
+        self.assertIn("another record", summary["labels"]["other_record"]["label"])
         self.assertFalse(summary["stale"])
 
     def test_decisions_pages_search_and_report(self):
@@ -151,14 +178,35 @@ class MatchTests(unittest.TestCase):
         self.assertIn(2, [r["b_row"] for r in page["rows"]])
         row = next(r for r in page["rows"] if r["b_row"] == 2)
         self.assertEqual(row["b_id"], "C3")
-        self.assertTrue(any(f["b"] == "CUSTOMER_NAME" and f["sim"] for f in row["fields"]))
+        names = {g["name"]: g for g in row["groups"]}
+        self.assertTrue(any(f["b"] == "CUSTOMER_NAME" and f["sim"] for f in names["Name"]["fields"]))
+        self.assertEqual({f["b"] for f in names["Address"]["fields"]}, {"ADDRESS1", "ZIP_CODE", "CITY", "COUNTRY"})
         found = cm.search(self.cid, "maschinenbau")
         self.assertEqual((found["a"]["total"], found["b"]["total"]), (1, 1))
-        frames = cm.report_frames(self.cid)
-        self.assertEqual(set(frames), {"Summary", "Results", "Review", "Load file", "Cross reference"})
-        self.assertEqual(len(frames["Results"]), 5)
-        load = cm.report_frames(self.cid, "load")
-        self.assertIn("C3", next(iter(load.values()))["CUSTOMER_ID"].tolist())
+        load = cm.load_frame(self.cid)
+        self.assertIn("C3", load["CUSTOMER_ID"].tolist())
+
+    def test_excel_report_by_outcome_and_group(self):
+        import openpyxl
+        from app.services import match_excel
+        cm.run(self.cid, lambda done, message: None)
+        book = openpyxl.load_workbook(io.BytesIO(match_excel.build(self.cid)))
+        self.assertEqual(book.sheetnames[0], "Overview")
+        self.assertIn("Load file", book.sheetnames)
+        self.assertIn("Cross reference", book.sheetnames)
+        outcome = [n for n in book.sheetnames if n[0].isdigit()]
+        self.assertTrue(any("elsewhere" in n for n in outcome))
+        ws = book[outcome[0]]
+        bands = [c.value for c in ws[2] if c.value]
+        self.assertEqual(bands[0], "Record")
+        self.assertTrue(any(str(v).startswith("Name") for v in bands))
+        self.assertTrue(any(str(v).startswith("Address") for v in bands))
+        heads = [c.value for c in ws[3]]
+        self.assertIn("Address score", heads)
+        self.assertIn("IFS: ZIP_CODE", heads)
+        overview = " ".join(str(c.value) for r in book["Overview"].iter_rows() for c in r if c.value)
+        self.assertIn("What we found", overview)
+        self.assertIn("Combinations of groups", overview)
 
     def test_changed_setup_marks_results_stale(self):
         cm.run(self.cid, lambda done, message: None)
@@ -215,7 +263,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(r.json()["errors"]), 1)                    # the pdf is refused alone
         c.post(f"/match/{cid}/files/b", files=[("files", ("IFS.csv", io.BytesIO(IFS.encode())))])
         cols = c.get(f"/match/{cid}/columns").json()["data"]
-        self.assertEqual(cols["b"]["rows"], 5)
+        self.assertEqual(cols["b"]["rows"], 6)
         mapping = c.post(f"/match/{cid}/suggest").json()["data"]
         self.assertTrue(mapping)
         c.put(f"/match/{cid}/setup", json={"mapping": mapping, "settings": {"match": 90, "review": 70}})
@@ -231,13 +279,24 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.saved[0][3], "Saved when the run ended")
         self.assertGreater(self.saved[0][2], 1000)                       # an Excel file
         rows = c.get(f"/match/{cid}/results?limit=10").json()["data"]
-        self.assertEqual(rows["total"], 5)
+        self.assertEqual(rows["total"], 6)
+        pattern = rows["rows"][0]["pattern"]
+        only = c.get(f"/match/{cid}/results", params={"pattern": pattern}).json()["data"]
+        self.assertTrue(all(r["pattern"] == pattern for r in only["rows"]))
         r = c.get(f"/match/{cid}/download?what=load")
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.content.startswith(b"PK"))
         self.assertEqual(c.post(f"/match/{cid}/reports", json={"note": "after review"}).status_code, 200)
         self.assertEqual(self.saved[-1][3], "after review")
         self.assertEqual(c.get("/cross-match").status_code, 200)
+
+    def test_field_picked_on_one_side_is_kept(self):
+        c = self.client
+        cid = c.post("/match/comparisons", json={"name": "x"}).json()["data"]["id"]
+        meta = c.put(f"/match/{cid}/setup", json={"mapping": [{"a": "NAME1", "b": ""}, {"a": "", "b": ""}],
+                                                  "groups": [{"name": "Name", "role": "record"}]}).json()["data"]
+        self.assertEqual(meta["mapping"], [{"a": "NAME1", "b": "", "method": "text", "group": "Name", "weight": 0.0, "key": False}])
+        self.assertEqual(c.post(f"/match/{cid}/run").status_code, 400)   # no complete pair yet
 
     def test_unknown_comparison(self):
         self.assertEqual(self.client.get("/match/abcdefabcdef").status_code, 404)
