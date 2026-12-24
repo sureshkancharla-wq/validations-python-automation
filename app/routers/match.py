@@ -1,0 +1,322 @@
+"""Cross-system match: is a record of one system (e.g. IFS) already in another (e.g. ECC)? See cross_match."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Body, File, Form, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, Response
+
+from app.config import MAX_UPLOAD_BYTES
+from app.services import cross_match, field_meanings, match_reports, progress
+from app.services.normalize import to_xlsx
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/match", tags=["Cross-system match"])
+
+
+def _ok(data: Any = None, **extra: Any) -> JSONResponse:
+    return JSONResponse({"status": "success", "data": data, "server": progress.SERVER_ID, **extra})
+
+
+def _meta(cid: str) -> dict[str, Any]:
+    try:
+        return cross_match.get(cid)
+    except KeyError:
+        raise HTTPException(404, "Comparison not found") from None
+
+
+def _side(side: str) -> str:
+    if side not in ("a", "b"):
+        raise HTTPException(400, "side must be a or b")
+    return side
+
+
+@router.get("/comparisons")
+async def list_comparisons(project_id: str = "") -> JSONResponse:
+    return _ok(cross_match.list_all(project_id))
+
+
+@router.post("/comparisons")
+async def create_comparison(payload: dict = Body(...)) -> JSONResponse:
+    meta = cross_match.create(str(payload.get("name", "")), str(payload.get("label_a", "")),
+                              str(payload.get("label_b", "")), str(payload.get("project_id", "")))
+    return _ok(meta)
+
+
+@router.get("/{cid}")
+async def get_comparison(cid: str) -> JSONResponse:
+    return _ok(_meta(cid), summary=await run_in_threadpool(_summary, cid))
+
+
+def _summary(cid: str) -> dict[str, Any] | None:
+    try:
+        return cross_match.summary(cid)
+    except Exception:
+        logger.exception("Summary of %s failed", cid)
+        return None
+
+
+@router.delete("/{cid}")
+async def delete_comparison(cid: str) -> JSONResponse:
+    _meta(cid)
+    cross_match.delete(cid)
+    try:
+        await run_in_threadpool(match_reports.delete_for, cid)
+    except Exception:
+        logger.exception("Deleting stored reports of %s failed", cid)
+    return _ok()
+
+
+@router.post("/{cid}/files/{side}")
+async def upload_files(cid: str, side: str, files: list[UploadFile] = File(...)) -> JSONResponse:
+    _meta(cid)
+    _side(side)
+    items = []
+    for f in files:
+        content = await f.read()
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"{f.filename} exceeds {MAX_UPLOAD_BYTES // 2**20} MB.")
+        items.append((f.filename or "file", content))
+    out = await run_in_threadpool(cross_match.add_files, cid, side, items)
+    return _ok(out["meta"], errors=out["errors"])
+
+
+@router.delete("/{cid}/files/{side}/{fid}")
+async def remove_file(cid: str, side: str, fid: str) -> JSONResponse:
+    _meta(cid)
+    return _ok(cross_match.remove_file(cid, _side(side), fid))
+
+
+@router.put("/{cid}/setup")
+async def save_setup(cid: str, payload: dict = Body(...)) -> JSONResponse:
+    """Main tables, joins and id columns of each side; the field map; the score limits; names and labels."""
+    meta = _meta(cid)
+    for side in ("a", "b"):
+        given = (payload.get("sides") or {}).get(side) or {}
+        s = meta["sides"][side]
+        known = {t["id"] for f in s["files"] for t in f["tables"]}
+        if "label" in given:
+            s["label"] = str(given["label"]).strip() or s["label"]
+        if "main" in given:
+            s["main"] = [t for t in given["main"] if t in known]
+        if "joins" in given:
+            s["joins"] = [{"table": j.get("table"), "left": j.get("left"), "right": j.get("right")}
+                          for j in given["joins"] if j.get("table") in known]
+        if "id_cols" in given:
+            s["id_cols"] = [str(c) for c in given["id_cols"] if c]
+    if "name" in payload:
+        meta["name"] = str(payload["name"]).strip() or meta["name"]
+    if "mapping" in payload:
+        mapping = []
+        for m in payload["mapping"]:
+            if not m.get("a") or not m.get("b"):
+                continue
+            mapping.append({
+                "a": str(m["a"]), "b": str(m["b"]),
+                "method": m.get("method") if m.get("method") in cross_match.METHODS else "text",
+                "part": "detail" if m.get("part") == "detail" else "record",
+                "weight": min(10.0, max(0.0, float(m.get("weight") or 0))), "key": bool(m.get("key")),
+            })
+        meta["mapping"] = mapping
+    if "settings" in payload:
+        s = payload["settings"] or {}
+        match = min(100.0, max(1.0, float(s.get("match", meta["settings"]["match"]))))
+        review = min(match, max(0.0, float(s.get("review", meta["settings"]["review"]))))
+        meta["settings"] = {"match": match, "review": review}
+    cross_match.save_meta(meta)
+    return _ok(meta, summary=await run_in_threadpool(_summary, cid))
+
+
+def _columns(cid: str) -> dict[str, Any]:
+    meta = cross_match.get(cid)
+    out = {}
+    for side in ("a", "b"):
+        df = cross_match.dataset(cid, meta, side)
+        names = {c.rsplit(".", 1)[-1] for c in cross_match.data_columns(df)}
+        try:
+            meanings = field_meanings.meanings(names)
+        except Exception:
+            meanings = {}
+        out[side] = {"rows": len(df), "columns": cross_match.column_info(df, meanings)}
+    return out
+
+
+@router.get("/{cid}/columns")
+async def columns(cid: str) -> JSONResponse:
+    """Columns of each side as built from its tables, with how full they are, examples and SAP meanings."""
+    _meta(cid)
+    try:
+        return _ok(await run_in_threadpool(_columns, cid))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+def _suggest(cid: str) -> list[dict[str, Any]]:
+    meta = cross_match.get(cid)
+    return cross_match.suggest_mapping(cross_match.dataset(cid, meta, "a"), cross_match.dataset(cid, meta, "b"))
+
+
+@router.post("/{cid}/suggest")
+async def suggest(cid: str) -> JSONResponse:
+    _meta(cid)
+    return _ok(await run_in_threadpool(_suggest, cid))
+
+
+# ── Matching runs as a server job, like profiling: leaving the page does not stop it ──────────────────────────
+_jobs: dict[str, dict[str, Any]] = {}
+_jobs_lock = threading.Lock()
+
+
+def _set_job(job: str, **state: Any) -> None:
+    with _jobs_lock:
+        _jobs[job] = {**_jobs.get(job, {}), **state, "at": time.monotonic()}
+        for old in [k for k, v in _jobs.items() if time.monotonic() - v["at"] > 3600 and v["state"] != "running"]:
+            del _jobs[old]
+
+
+def _match_job(job: str, cid: str) -> None:
+    from app.routers.eda import _ordinal, heavy_slot   # one large job at a time, shared with profiling
+
+    def waiting(position: int) -> None:
+        _set_job(job, state="queued", position=position)
+        progress.report(0, f"Waiting — {_ordinal(position)} in line (large jobs run one at a time)", 0)
+
+    try:
+        meta = cross_match.get(cid)
+        size = sum(f["size"] for s in meta["sides"].values() for f in s["files"])
+        with progress.track(job):
+            with heavy_slot(job, size, waiting):
+                _set_job(job, state="running", position=0)
+                summary = cross_match.run(cid)
+    except ValueError as exc:
+        _set_job(job, state="failed", error=str(exc))
+        return
+    except Exception as exc:
+        logger.exception("Match %s failed", cid)
+        _set_job(job, state="failed", error=f"Matching failed: {exc}")
+        return
+    _set_job(job, state="done", summary=summary, report={"state": "saving"})
+    try:                                           # the results are on the page already; the report follows
+        row = _store_report(cid, "Saved when the run ended")
+        _set_job(job, report={"state": "saved", **row})
+    except Exception as exc:
+        logger.exception("Storing the report of %s failed", cid)
+        _set_job(job, report={"state": "failed", "error": str(exc)})
+
+
+def _store_report(cid: str, note: str) -> dict[str, Any]:
+    """Build the Excel report of the current results and keep it in the database."""
+    meta = cross_match.get(cid)
+    summary = cross_match.summary(cid) or {}
+    content = to_xlsx(cross_match.report_frames(cid))
+    return match_reports.save(meta, summary, content, note)
+
+
+@router.post("/{cid}/run")
+async def start_run(cid: str) -> JSONResponse:
+    meta = _meta(cid)
+    if not meta["mapping"]:
+        raise HTTPException(400, "Map at least one field of the two systems first.")
+    with _jobs_lock:
+        running = next((k for k, v in _jobs.items() if v.get("cid") == cid and v["state"] in ("running", "queued")), None)
+    if running:
+        return _ok({"job": running})
+    job = uuid.uuid4().hex[:16]
+    _set_job(job, state="running", cid=cid)
+    threading.Thread(target=_match_job, args=(job, cid), name=f"match-{job}", daemon=True).start()
+    return _ok({"job": job})
+
+
+@router.get("/jobs/{job}")
+async def job_state(job: str) -> JSONResponse:
+    with _jobs_lock:
+        state = _jobs.get(job)
+        data = None if state is None else {k: v for k, v in state.items() if k != "at"}
+    return _ok(data, progress=progress.get(job))
+
+
+@router.get("/{cid}/results")
+async def results(cid: str, status: str = "", q: str = "", offset: int = Query(0, ge=0),
+                  limit: int = Query(50, ge=1, le=500), sort: str = "") -> JSONResponse:
+    _meta(cid)
+    return _ok(await run_in_threadpool(cross_match.rows_page, cid, status, q, offset, limit, sort))
+
+
+@router.post("/{cid}/decision")
+async def decision(cid: str, payload: dict = Body(...)) -> JSONResponse:
+    """A person's verdict on rows: same (exists), new_detail, different (new), or '' to undo."""
+    _meta(cid)
+    rows = payload.get("b_rows")
+    if rows is None and payload.get("b_row") is not None:
+        rows = [payload["b_row"]]
+    try:
+        return _ok(cross_match.decide(cid, [int(r) for r in rows or []], str(payload.get("decision", ""))))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.get("/{cid}/search")
+async def search(cid: str, q: str = Query(..., min_length=1), scope: str = "mapped") -> JSONResponse:
+    _meta(cid)
+    return _ok(await run_in_threadpool(cross_match.search, cid, q, scope))
+
+
+@router.get("/{cid}/reports")
+async def list_reports(cid: str) -> JSONResponse:
+    """Reports stored for this comparison, newest first."""
+    _meta(cid)
+    try:
+        return _ok(await run_in_threadpool(match_reports.list_for, cid))
+    except Exception as exc:
+        logger.exception("Listing reports of %s failed", cid)
+        return _ok([], error=f"Stored reports could not be read: {exc}")
+
+
+@router.post("/{cid}/reports")
+async def store_report(cid: str, payload: dict | None = Body(None)) -> JSONResponse:
+    """Store the report as it is now (e.g. after review decisions)."""
+    _meta(cid)
+    note = str((payload or {}).get("note") or "Saved by hand")[:200]
+    try:
+        return _ok(await run_in_threadpool(_store_report, cid, note))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.get("/reports/{report_id}/download")
+async def download_report(report_id: str) -> Response:
+    found = await run_in_threadpool(match_reports.content, report_id)
+    if found is None:
+        raise HTTPException(404, "Report not found")
+    row, content = found
+    safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in row["name"])[:60] or "match"
+    stamp = (row["created_at"] or "")[:16].replace(":", "").replace("T", "_")
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}_report_{stamp}.xlsx"'})
+
+
+@router.delete("/reports/{report_id}")
+async def delete_report(report_id: str) -> JSONResponse:
+    if not await run_in_threadpool(match_reports.delete, report_id):
+        raise HTTPException(404, "Report not found")
+    return _ok()
+
+
+@router.get("/{cid}/download")
+async def download(cid: str, what: str = "report") -> Response:
+    meta = _meta(cid)
+    try:
+        frames = await run_in_threadpool(cross_match.report_frames, cid, what)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    content = await run_in_threadpool(to_xlsx, frames)
+    safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in meta["name"])[:60] or "match"
+    name = f"{safe}_{'load_file' if what == 'load' else 'match_report'}.xlsx"
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})

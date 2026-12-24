@@ -1,0 +1,226 @@
+"""Cross-system match: reading text files, comparing values, suggesting the field map, matching, API."""
+
+import io
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import pandas as pd
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.services import cross_match as cm
+
+KNA1 = """Customer list
+------------------------------------------------------------
+|KUNNR     |NAME1                     |LAND1|STCEG        |ADRNR     |
+------------------------------------------------------------
+|0000000001|Sharma Steel Traders Ltd  |IN   |IN123456789  |0005000001|
+|0000000002|Verma Steel Traders Ltd   |IN   |             |0005000002|
+|0000000003|Müller Maschinenbau GmbH  |DE   |DE999888777  |0005000003|
+|0000000004|Blue Ocean Logistics Inc  |US   |             |0005000004|
+------------------------------------------------------------
+"""
+ADRC = ("ADDRNUMBER\tSTREET\tPOST_CODE1\tCITY1\n"
+        "0005000001\tMG Road 12\t560001\tBangalore\n"
+        "0005000002\tMG Road 40\t560001\tBangalore\n"
+        "0005000003\tHauptstrasse 5\t80331\tMunich\n"
+        "0005000004\tLake Street 77\t60601\tChicago\n")
+IFS = ("CUSTOMER_ID;CUSTOMER_NAME;ADDRESS1;ZIP_CODE;CITY;COUNTRY;VAT_NO\n"
+       "C1;SHARMA STEEL TRADERS LIMITED;M.G. Road 12;560001;Bangalore;IN;\n"       # exists
+       "C2;Muller Maschinenbau AG;Haupt Str. 5;80331;Munich;DE;DE 999-888-777\n"    # exists by tax number
+       "C3;Blue Ocean Logistics LLC;Harbour Road 900;60601;Chicago;US;\n"          # exists, new address
+       "C4;Gupta Steel Traders;MG Road 7;560001;Bangalore;IN;\n"                    # new
+       "C5;Green Field Farms;Farm Lane 1;10001;New York;US;\n")                     # new
+
+
+class ReadTextTests(unittest.TestCase):
+    def test_sap_list_export(self):
+        df = cm.read_text_table(KNA1.encode())
+        self.assertEqual(list(df.columns), ["KUNNR", "NAME1", "LAND1", "STCEG", "ADRNR"])
+        self.assertEqual(len(df), 4)
+        self.assertEqual(df["KUNNR"].iloc[0], "0000000001")            # leading zeros kept
+        self.assertEqual(df["NAME1"].iloc[2], "Müller Maschinenbau GmbH")
+        self.assertTrue(pd.isna(df["STCEG"].iloc[1]))
+
+    def test_tab_semicolon_comma_and_windows_encoding(self):
+        self.assertEqual(list(cm.read_text_table(ADRC.encode()).columns), ["ADDRNUMBER", "STREET", "POST_CODE1", "CITY1"])
+        df = cm.read_text_table(IFS.replace("Muller", "Müller").encode("cp1252"))
+        self.assertEqual(df.shape, (5, 7))
+        self.assertEqual(df["CUSTOMER_NAME"].iloc[1], "Müller Maschinenbau AG")
+        df = cm.read_text_table(b'ID,NAME\n1,"Smith, John"\n2,Jane\n')
+        self.assertEqual(df["NAME"].tolist(), ["Smith, John", "Jane"])
+
+    def test_header_repeated_on_page_and_duplicate_names(self):
+        df = cm.read_text_table(b"A|A|B\n1|2|3\n")
+        self.assertEqual(list(df.columns), ["A", "A_2", "B"])
+
+
+class CompareTests(unittest.TestCase):
+    def norm(self, value, method):
+        return cm.normalize(pd.Series([value]), method)[0]
+
+    def test_normalize(self):
+        self.assertEqual(self.norm("Sharma Steel Traders Pvt. Ltd.", "name"), "SHARMA STEEL TRADERS")
+        self.assertEqual(self.norm("Müller GmbH & Co. KG", "name"), "MULLER")
+        self.assertEqual(self.norm("Hauptstraße 5", "address"), "HAUPT ST 5")
+        self.assertEqual(self.norm("M.G. Road 12", "address"), "M G RD 12")
+        self.assertEqual(self.norm("DE 999-888-777", "code"), "DE999888777")
+        self.assertEqual(self.norm("0000012345", "code"), "12345")
+        self.assertEqual(self.norm(12345.0, "exact"), "12345")
+        self.assertEqual(self.norm("+49 30 1234567", "number"), self.norm("030 1234567", "number")[-9:])
+
+    def test_similarity(self):
+        sim = cm.similarity
+        self.assertEqual(sim("SHARMA STEEL TRADERS", "TRADERS SHARMA STEEL", "name"), 1.0)
+        self.assertGreater(sim("SHARMA STEEL TRADERS", "SHARMMA STEEL TRADERS", "name"), 0.9)    # typo
+        weights = cm._weigher(cm.word_weights([["SHARMA STEEL TRADERS", "VERMA STEEL TRADERS", "GUPTA STEEL TRADERS"]]))
+        self.assertLess(sim("SHARMA STEEL TRADERS", "VERMA STEEL TRADERS", "name", weights), 0.6)  # rare word differs
+        self.assertLess(sim("MAIN ST 12", "MAIN ST 14", "address"), 0.7)                          # other house number
+        self.assertEqual(sim("MAMA KAAN", "MAMAKAAN", "name"), 1.0)
+        self.assertEqual(sim("12345", "12346", "code"), 0.0)
+
+    def test_suggest_mapping(self):
+        a = pd.DataFrame({"KUNNR": ["1"], "NAME1": ["x"], "STRAS": ["y"], "PSTLZ": ["1"], "STCEG": ["DE1"]})
+        b = pd.DataFrame({"CUSTOMER_ID": ["C1"], "CUSTOMER_NAME": ["x"], "ADDRESS1": ["y"], "ZIP_CODE": ["1"], "VAT_NO": ["DE1"]})
+        pairs = {(m["a"], m["b"]): m for m in cm.suggest_mapping(a, b)}
+        self.assertIn(("NAME1", "CUSTOMER_NAME"), pairs)
+        self.assertEqual(pairs[("STRAS", "ADDRESS1")]["part"], "detail")
+        self.assertTrue(pairs[("STCEG", "VAT_NO")]["key"])
+        self.assertNotIn(("KUNNR", "CUSTOMER_ID"), pairs)                # different numbering in each system
+
+
+class MatchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(cm, "MATCH_DIR", Path(self.tmp.name))
+        self.patch.start()
+        self.meta = cm.create("Customers", "ECC", "IFS")
+        cid = self.cid = self.meta["id"]
+        cm.add_files(cid, "a", [("KNA1.txt", KNA1.encode()), ("ADRC.txt", ADRC.encode())])
+        cm.add_files(cid, "b", [("IFS_customers.csv", IFS.encode())])
+        meta = cm.get(cid)
+        adrc = meta["sides"]["a"]["files"][1]["tables"][0]["id"]
+        meta["sides"]["a"]["joins"] = [{"table": adrc, "left": "ADRNR", "right": "ADDRNUMBER"}]
+        meta["sides"]["b"]["id_cols"] = ["CUSTOMER_ID"]
+        cm.save_meta(meta)
+        meta["mapping"] = cm.suggest_mapping(cm.dataset(cid, meta, "a"), cm.dataset(cid, meta, "b"))
+        cm.save_meta(meta)
+
+    def tearDown(self):
+        cm._forget(self.cid)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_tables_are_joined(self):
+        a = cm.dataset(self.cid, cm.get(self.cid), "a")
+        self.assertEqual(len(a), 4)
+        self.assertEqual(a["ADRC.STREET"].iloc[2], "Hauptstrasse 5")
+
+    def test_statuses(self):
+        summary = cm.run(self.cid, lambda done, message: None)
+        res = cm.result(self.cid).set_index("b_row")
+        self.assertEqual(res.loc[0, "final"], "exists")
+        self.assertEqual(res.loc[0, "a_row"], 0)
+        self.assertEqual(res.loc[1, "final"], "exists")
+        self.assertIn("STCEG", res.loc[1, "reason"])                     # found by the tax number
+        self.assertEqual(res.loc[2, "final"], "new_detail")
+        self.assertEqual(res.loc[2, "a_row"], 3)
+        self.assertIn(res.loc[3, "final"], ("new", "review"))
+        self.assertNotEqual(res.loc[3, "final"], "exists")              # GUPTA STEEL TRADERS is not SHARMA
+        self.assertEqual(res.loc[4, "final"], "new")
+        self.assertEqual(sum(summary["counts"].values()), 5)
+        self.assertFalse(summary["stale"])
+
+    def test_decisions_pages_search_and_report(self):
+        cm.run(self.cid, lambda done, message: None)
+        summary = cm.decide(self.cid, [2], "different")
+        self.assertEqual(summary["decided"], 1)
+        page = cm.rows_page(self.cid, status="new")
+        self.assertIn(2, [r["b_row"] for r in page["rows"]])
+        row = next(r for r in page["rows"] if r["b_row"] == 2)
+        self.assertEqual(row["b_id"], "C3")
+        self.assertTrue(any(f["b"] == "CUSTOMER_NAME" and f["sim"] for f in row["fields"]))
+        found = cm.search(self.cid, "maschinenbau")
+        self.assertEqual((found["a"]["total"], found["b"]["total"]), (1, 1))
+        frames = cm.report_frames(self.cid)
+        self.assertEqual(set(frames), {"Summary", "Results", "Review", "Load file", "Cross reference"})
+        self.assertEqual(len(frames["Results"]), 5)
+        load = cm.report_frames(self.cid, "load")
+        self.assertIn("C3", next(iter(load.values()))["CUSTOMER_ID"].tolist())
+
+    def test_changed_setup_marks_results_stale(self):
+        cm.run(self.cid, lambda done, message: None)
+        meta = cm.get(self.cid)
+        meta["mapping"] = meta["mapping"][:1]
+        cm.save_meta(meta)
+        self.assertTrue(cm.summary(self.cid)["stale"])
+
+    def test_needs_a_mapping(self):
+        meta = cm.get(self.cid)
+        meta["mapping"] = []
+        cm.save_meta(meta)
+        with self.assertRaises(ValueError):
+            cm.run(self.cid, lambda done, message: None)
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(cm, "MATCH_DIR", Path(self.tmp.name))
+        self.patch.start()
+        self.saved = []
+        self.save = mock.patch("app.services.match_reports.save", side_effect=self._save)
+        self.save.start()
+        self.client = TestClient(app)
+
+    def _save(self, meta, summary, content, note=""):
+        self.saved.append((meta["id"], summary["counts"], len(content), note))
+        return {"report_id": "r1", "note": note}
+
+    def tearDown(self):
+        self.save.stop()
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_flow_stores_report_when_done(self):
+        c = self.client
+        meta = c.post("/match/comparisons", json={"name": "Cust", "label_a": "ECC", "label_b": "IFS"}).json()["data"]
+        cid = meta["id"]
+        r = c.post(f"/match/{cid}/files/a", files=[("files", ("KNA1.txt", KNA1.encode())), ("files", ("x.pdf", b"%PDF"))])
+        self.assertEqual(len(r.json()["errors"]), 1)                    # the pdf is refused alone
+        c.post(f"/match/{cid}/files/b", files=[("files", ("IFS.csv", io.BytesIO(IFS.encode())))])
+        cols = c.get(f"/match/{cid}/columns").json()["data"]
+        self.assertEqual(cols["b"]["rows"], 5)
+        mapping = c.post(f"/match/{cid}/suggest").json()["data"]
+        self.assertTrue(mapping)
+        c.put(f"/match/{cid}/setup", json={"mapping": mapping, "settings": {"match": 90, "review": 70}})
+        job = c.post(f"/match/{cid}/run").json()["data"]["job"]
+        for _ in range(100):
+            state = c.get(f"/match/jobs/{job}").json()["data"]
+            if state["state"] in ("done", "failed") and (state.get("report") or {}).get("state") != "saving":
+                break
+            time.sleep(0.1)
+        self.assertEqual(state["state"], "done", state)
+        self.assertEqual(state["report"]["state"], "saved")
+        self.assertEqual(self.saved[0][0], cid)
+        self.assertEqual(self.saved[0][3], "Saved when the run ended")
+        self.assertGreater(self.saved[0][2], 1000)                       # an Excel file
+        rows = c.get(f"/match/{cid}/results?limit=10").json()["data"]
+        self.assertEqual(rows["total"], 5)
+        r = c.get(f"/match/{cid}/download?what=load")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.content.startswith(b"PK"))
+        self.assertEqual(c.post(f"/match/{cid}/reports", json={"note": "after review"}).status_code, 200)
+        self.assertEqual(self.saved[-1][3], "after review")
+        self.assertEqual(c.get("/cross-match").status_code, 200)
+
+    def test_unknown_comparison(self):
+        self.assertEqual(self.client.get("/match/abcdefabcdef").status_code, 404)
+        self.assertEqual(self.client.get("/match/../etc").status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
