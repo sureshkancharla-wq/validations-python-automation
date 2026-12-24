@@ -53,6 +53,15 @@ class ReadTextTests(unittest.TestCase):
         df = cm.read_text_table(b'ID,NAME\n1,"Smith, John"\n2,Jane\n')
         self.assertEqual(df["NAME"].tolist(), ["Smith, John", "Jane"])
 
+    def test_quoted_csv_with_commas_and_line_breaks(self):
+        text = ('"CUSTOMER_ID","ADDRESS_ID","NAME","ADDRESS","COUNTRY"\n'
+                '"C1","1","Smith, John & Co","12 Main St, Suite 4\nSpringfield","US"\n'
+                '"C2","2","Jane Ltd","Park Road 5, London","GB"\n"C3","1","A, B, C","x","DE"\n')
+        df = cm.read_text_table(text.encode())
+        self.assertEqual(list(df.columns), ["CUSTOMER_ID", "ADDRESS_ID", "NAME", "ADDRESS", "COUNTRY"])
+        self.assertEqual(df["NAME"].tolist(), ["Smith, John & Co", "Jane Ltd", "A, B, C"])
+        self.assertEqual(df["ADDRESS"].iloc[0], "12 Main St, Suite 4\nSpringfield")
+
     def test_header_repeated_on_page_and_duplicate_names(self):
         df = cm.read_text_table(b"A|A|B\n1|2|3\n")
         self.assertEqual(list(df.columns), ["A", "A_2", "B"])
@@ -157,6 +166,19 @@ class MatchTests(unittest.TestCase):
         meta["mapping"] = meta["mapping"][:1]
         cm.save_meta(meta)
         self.assertTrue(cm.summary(self.cid)["stale"])
+
+    def test_files_read_before_the_reader_changed_are_read_again(self):
+        meta = cm.get(self.cid)
+        f = meta["sides"]["b"]["files"][0]
+        f.pop("reader")
+        f["tables"][0]["columns"] = ["CUSTOMER_ID;CUSTOMER_NAME;ADDRESS1"]           # as the old reader saw it
+        meta["sides"]["b"]["id_cols"] = ["CUSTOMER_ID;CUSTOMER_NAME;ADDRESS1"]
+        cm.save_meta(meta)
+        meta = cm.reread_old_files(self.cid)
+        b = meta["sides"]["b"]
+        self.assertEqual(len(b["files"][0]["tables"][0]["columns"]), 7)
+        self.assertEqual(b["id_cols"], ["CUSTOMER_ID"])
+        self.assertEqual(b["files"][0]["reader"], cm.READER)
 
     def test_needs_a_mapping(self):
         meta = cm.get(self.cid)

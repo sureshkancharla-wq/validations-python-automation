@@ -51,7 +51,9 @@ async def create_comparison(payload: dict = Body(...)) -> JSONResponse:
 
 @router.get("/{cid}")
 async def get_comparison(cid: str) -> JSONResponse:
-    return _ok(_meta(cid), summary=await run_in_threadpool(_summary, cid))
+    _meta(cid)
+    meta = await run_in_threadpool(cross_match.reread_old_files, cid)
+    return _ok(meta, summary=await run_in_threadpool(_summary, cid))
 
 
 def _summary(cid: str) -> dict[str, Any] | None:
