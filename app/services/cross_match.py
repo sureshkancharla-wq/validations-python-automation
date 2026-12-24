@@ -49,6 +49,7 @@ STATUS_LABELS = {
     "review": "Review", "new": "New — load",
 }
 DEFAULT_SETTINGS = {"match": 90, "review": 70}
+READER = 2               # raised when text files are read differently: files read before are read again
 
 _meta_lock = threading.Lock()
 
@@ -139,14 +140,25 @@ _RULE_LINE = re.compile(r"^[\s\-=_|+*]*$")       # SAP list output: ------ and |
 _DELIMITERS = ("\t", "|", ";", ",")
 
 
-def _delimiter(lines: list[str]) -> str | None:
+def _widths(sample: str, delimiter: str) -> list[int]:
+    """Fields per record as a CSV parser reads them: commas inside "quoted, values" and line breaks inside quotes
+    do not split a field."""
+    try:
+        return [len(r) for r in csv.reader(io.StringIO(sample), delimiter=delimiter, quotechar='"')][:-1] or [1]
+    except csv.Error:
+        return [1]
+
+
+def _delimiter(sample: str) -> str | None:
     best, best_score = None, 0.0
     for d in _DELIMITERS:
-        counts = [line.count(d) for line in lines]
-        common = max(set(counts), key=counts.count)
-        if common == 0:
+        if d not in sample:
             continue
-        share = counts.count(common) / len(counts)
+        widths = _widths(sample, d)
+        common = max(set(widths), key=widths.count)
+        if common < 2:
+            continue
+        share = widths.count(common) / len(widths)
         score = share * (1 + min(common, 50) / 50)
         if share >= 0.6 and score > best_score:
             best, best_score = d, score
@@ -174,7 +186,8 @@ def read_text_table(content: bytes) -> pd.DataFrame:
     lines = [line for line in text.splitlines() if line.strip() and not _RULE_LINE.match(line)]
     if not lines:
         return pd.DataFrame()
-    delimiter = _delimiter(lines[:200])
+    sample = "\n".join(lines[:300]) + "\n"
+    delimiter = _delimiter(sample)
     if delimiter is None:                        # one column, or fixed width
         try:
             df = pd.read_fwf(io.StringIO("\n".join(lines)), dtype=str)
@@ -184,10 +197,11 @@ def read_text_table(content: bytes) -> pd.DataFrame:
         except Exception:
             pass
         return pd.DataFrame({lines[0].strip(): [line.strip() for line in lines[1:]]})
-    counts = [line.count(delimiter) for line in lines[:200]]
-    common = max(set(counts), key=counts.count)
-    start = next(i for i, c in enumerate(counts) if c == common)   # title lines above the header are skipped
-    rows = list(csv.reader(lines[start:], delimiter=delimiter, quotechar='"'))
+    widths = _widths(sample, delimiter)
+    common = max(set(widths), key=widths.count)
+    rows = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter, quotechar='"'))
+    start = next((i for i, r in enumerate(rows) if len(r) == common), 0)   # title lines above the header are skipped
+    rows = rows[start:]
     framed = delimiter == "|" and all(r and not r[0].strip() and not r[-1].strip() for r in rows[:20] if len(r) > 1)
     if framed:
         rows = [r[1:-1] if len(r) > 1 else r for r in rows]
@@ -223,6 +237,48 @@ def read_file(path: Path) -> dict[str, pd.DataFrame]:
 _frames: "OrderedDict[str, dict[str, pd.DataFrame]]" = OrderedDict()
 _frames_lock = threading.Lock()
 _KEEP_FILES = 6
+
+
+def _describe(filename: str, fid: str, frames: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
+    stem = re.sub(r"[^A-Za-z0-9_]+", "_", Path(filename).stem).strip("_") or fid
+    tables = []
+    for sheet, df in frames.items():
+        label = filename if (not sheet or len(frames) == 1) else f"{filename} › {sheet}"
+        prefix = stem if (not sheet or len(frames) == 1) else re.sub(r"[^A-Za-z0-9_]+", "_", sheet).strip("_") or stem
+        tables.append({"id": f"{fid}:{sheet}", "label": label, "prefix": prefix,
+                       "rows": int(len(df)), "columns": list(df.columns)})
+    return tables
+
+
+def reread_old_files(cid: str) -> dict[str, Any]:
+    """Read again the text files stored before the reader changed (e.g. quoted CSV read as one column), and drop
+    settings that name columns which no longer exist."""
+    meta = get(cid)
+    changed = False
+    for s in meta["sides"].values():
+        for f in s["files"]:
+            if f.get("reader") == READER or Path(f["stored"]).suffix.lower() not in TEXT_SUFFIXES:
+                continue
+            path = _dir(cid) / "files" / f["stored"]
+            with _frames_lock:
+                _frames.pop(str(path), None)
+            try:
+                f["tables"] = _describe(f["filename"], f["id"], _file_frames(path))
+            except Exception:
+                continue
+            f["reader"] = READER
+            changed = True
+        if changed:
+            tables = _tables(s)
+            s["main"] = [t for t in s["main"] if t in tables] or list(tables)[:1]
+            columns = {c for t in s["main"] for c in tables[t]["columns"]}
+            columns |= {f"{tables[j['table']]['prefix']}.{c}" for j in s["joins"] if j.get("table") in tables
+                        for c in tables[j["table"]]["columns"]}
+            s["id_cols"] = [c for c in s["id_cols"] if c in columns] or [c for c in tables[s["main"][0]]["columns"][:1]] if s["main"] else []
+    if changed:
+        save_meta(meta)
+        _forget(cid)
+    return meta
 
 
 def _file_frames(path: Path) -> dict[str, pd.DataFrame]:
@@ -263,14 +319,9 @@ def add_files(cid: str, side: str, files: list[tuple[str, bytes]]) -> dict[str, 
             path.unlink(missing_ok=True)
             errors.append(f"{filename}: no table found")
             continue
-        stem = re.sub(r"[^A-Za-z0-9_]+", "_", Path(filename).stem).strip("_") or fid
-        tables = []
-        for sheet, df in frames.items():
-            label = filename if (not sheet or len(frames) == 1) else f"{filename} › {sheet}"
-            prefix = stem if (not sheet or len(frames) == 1) else re.sub(r"[^A-Za-z0-9_]+", "_", sheet).strip("_") or stem
-            tables.append({"id": f"{fid}:{sheet}", "label": label, "prefix": prefix,
-                           "rows": int(len(df)), "columns": list(df.columns)})
-        entry = {"id": fid, "filename": filename, "stored": path.name, "size": len(content), "tables": tables}
+        tables = _describe(filename, fid, frames)
+        entry = {"id": fid, "filename": filename, "stored": path.name, "size": len(content), "tables": tables,
+                 "reader": READER}
         meta["sides"][side]["files"].append(entry)
         if not meta["sides"][side]["main"]:
             meta["sides"][side]["main"] = [tables[0]["id"]]
