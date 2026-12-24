@@ -159,6 +159,22 @@
     .note { padding: .55rem .75rem; border-radius: var(--radius); font-size: .8rem; background: var(--warning-pale); border: 1px solid #f3c99b; }
     .saved { color: var(--success); font-weight: 600; }
     .reports td { font-size: .78rem; }
+    .map tr.grp td { background: #eef3f9 !important; border-top: 2px solid #c9d8ea; padding: .45rem .55rem; }
+    .map tr.grp .gname { font-weight: 700; font-size: .85rem; width: 12rem; border: 1px dashed transparent; background: transparent; }
+    .map tr.grp .gname:hover, .map tr.grp .gname:focus { border-color: var(--border); background: #fff; }
+    .map tr.grp select { width: auto; }
+    .map .cb { width: 1.6rem; text-align: center; }
+    .gchips { display: flex; gap: .25rem; flex-wrap: wrap; }
+    .gchip { font-size: .68rem; font-weight: 700; padding: .1rem .45rem; border-radius: 10px; white-space: nowrap; background: #eef2f6; color: var(--text-muted); }
+    .gchip.hi { background: var(--success-pale); color: var(--success); } .gchip.mid { background: var(--warning-pale); color: var(--warning); } .gchip.lo { background: var(--danger-pale); color: var(--danger); }
+    .st.other_record { background: var(--danger-pale); color: var(--danger); }
+    .stat.other_record b { color: var(--danger); }
+    .gblock { border: 1px solid var(--border-light); border-radius: 6px; margin-bottom: .5rem; background: #fff; }
+    .gblock .gh { display: flex; gap: .5rem; align-items: center; padding: .35rem .6rem; background: #f3f6fa; border-bottom: 1px solid var(--border-light); font-size: .8rem; }
+    .gblock .gh b { font-size: .82rem; }
+    .combos td { font-size: .76rem; cursor: pointer; }
+    .combos tr.on td { background: var(--sap-blue-pale) !important; }
+    .mk { font-weight: 700; } .mk.hi { color: var(--success); } .mk.mid { color: var(--warning); } .mk.lo { color: var(--danger); } .mk.na { color: #8a99a8; }
     .pick { display: flex; align-items: center; gap: .3rem; min-width: 8rem; padding: .35rem .5rem; border: 1px solid var(--border); border-radius: 6px;
       background: #fff; font-size: .8rem; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
     .pick:hover, .pick:focus { border-color: var(--sap-blue); outline: none; }
@@ -235,11 +251,14 @@
         <input type="search" id="map-search" placeholder="Search fields: name, meaning or a value…" oninput="renderMap()" style="width:20rem" aria-label="Search fields" />
         <button class="btn btn-secondary btn-sm" id="suggest-btn" onclick="suggestMap()">✦ Suggest map</button>
         <button class="btn btn-secondary btn-sm" onclick="addPair()">+ Add pair</button>
+        <button class="btn btn-secondary btn-sm" onclick="addGroup()">+ Add group</button>
+        <span class="muted">Selected fields:</span>
+        <select id="move-to" onchange="moveSelected(this.value); this.value=''" aria-label="Put selected fields in a group"><option value="">put in group…</option></select>
         <span class="muted" id="map-saved"></span>
       </div>
       <div class="tbl-wrap" style="max-height:none">
         <table class="map">
-          <thead><tr><th id="th-a">A field</th><th id="th-b">B field</th><th>Compare as</th><th>Describes</th><th>Weight</th><th title="Equal values mean the same record, whatever the rest (tax number, old account number)">Key</th><th>Examples</th><th></th></tr></thead>
+          <thead><tr><th class="cb"><input type="checkbox" id="map-all" onchange="selectAll(this.checked)" title="Select all shown" /></th><th id="th-a">A field</th><th id="th-b">B field</th><th>Compare as</th><th>Group</th><th>Weight</th><th title="Equal values mean the same record, whatever the rest (tax number, old account number)">Key</th><th>Examples</th><th></th></tr></thead>
           <tbody id="map-body"></tbody>
         </table>
       </div>
@@ -250,8 +269,10 @@
           <b>address</b>: like name, and Street/St/Str/Strasse, Road/Rd… are the same; different house numbers make addresses different.<br>
           <b>text</b>: like name, nothing removed. <b>exact</b>: same value (case, spaces and leading zeros ignored).
           <b>code</b>: same letters and digits (DE 123-456 = DE123456). <b>number</b>: digits only, last 9 compared (phones).<br>
-          <b>Describes</b>: <i>record</i> fields decide whether the record exists; <i>detail</i> fields (street, postcode) decide whether this address exists for it.
-          A record found with a different detail is "Exists, new detail": load only the address.<br>
+          <b>Groups</b>: fields that belong together, e.g. <i>Name</i>, or <i>Address</i> = street, city, region, country, postal code. Every group gets its own score.
+          Inside a group, combinations of its fields are tried: if one field differs or is missing (a region only one system has, a city spelled differently) the others can still match, and the result says which field was left out.<br>
+          A group either <i>decides if the record exists</i> (Name, Tax number) or is a <i>detail</i> of the record (Address). Record found with a different address: "Record exists, address is new".
+          Address found under a record with a different name: "Address exists under another record" — a duplicate address.<br>
           <b>Key</b>: equal values (both filled) mean the same record. A value only one system holds counts neither way.
         </div></details>
       <div class="cols">
@@ -292,6 +313,8 @@
     </div>
     <div class="card-body">
       <div class="stats" id="stats"></div>
+      <details id="combos-box" style="margin-bottom:.8rem" open><summary class="sub" style="cursor:pointer;margin-bottom:.35rem">Combinations of groups <span style="text-transform:none;font-weight:400">— how the best match compares, group by group (click to show those rows)</span></summary>
+        <div class="tbl-wrap" style="max-height:260px"><table class="combos"><thead id="combos-head"></thead><tbody id="combos-body"></tbody></table></div></details>
       <div class="filters">
         <input type="search" id="res-q" placeholder="Search results (id, name, address…)" oninput="debounce(loadRows, 350)()" style="width:20rem" aria-label="Search results" />
         <select id="res-sort" onchange="M.offset=0;loadRows()" aria-label="Sort">
@@ -302,7 +325,7 @@
       </div>
       <div class="tbl-wrap">
         <table class="res">
-          <thead><tr><th>Status</th><th class="num">Score</th><th id="rh-b">B record</th><th id="rh-a">Best match in A</th><th>Why</th></tr></thead>
+          <thead><tr><th>Outcome</th><th class="num">Score</th><th>Groups</th><th id="rh-b">B record</th><th id="rh-a">Best match in A</th></tr></thead>
           <tbody id="res-body"></tbody>
         </table>
       </div>
@@ -333,9 +356,11 @@
 
 <script>
 let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
-const M = { list: [], meta: null, summary: null, cols: null, status: '', offset: 0, limit: 50, open: new Set(), server: null };
+const M = { list: [], meta: null, summary: null, cols: null, status: '', pattern: '', offset: 0, limit: 50, open: new Set(), server: null, sel: new Set() };
 const METHODS = ['name', 'address', 'text', 'exact', 'code', 'number'];
-const LABEL = { exists: 'Exists — skip', new_detail: 'Exists, new detail', review: 'Review', new: 'New — load' };
+const ORDER = ['exists', 'new_detail', 'other_record', 'review', 'new'];
+const labelOf = st => M.summary?.labels?.[st]?.label || st;
+const jsq = v => JSON.stringify(v).replace(/"/g, '&quot;');
 const SERVER_LOST = 'The server restarted while the match was running, so it stopped. Please run it again.';
 
 function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
@@ -427,9 +452,14 @@ function renderSide(side) {
         = ${pickBox(j.right, 'its column…', `pickJoin(this,'${side}',${k},'right')`)}
         <button class="x" onclick="removeJoin('${side}',${k})">×</button></div>`; }).join('')}
       <div><button class="btn btn-ghost btn-sm" onclick="addJoin('${side}')">+ Join a table</button></div>` : ''}
-    ${mcols.length ? `<div class="sub">Record id <span style="text-transform:none;font-weight:400">— shown in results and the cross reference</span></div>
+    ${mcols.length ? `<div class="sub">Fields to compare <span style="text-transform:none;font-weight:400">— they go into the field map below, paired with the other system's fields</span></div>
+      <div class="chips">${compareFields(side).map(c => `<span class="chip">${esc(c)}<button class="x" title="Stop comparing this field" onclick="dropCompare('${side}', ${jsq(c)})">×</button></span>`).join('')}
+        <span class="pick add" tabindex="0" onclick="pickCompare(this,'${side}')" onkeydown="pickKey(event,this)"><span class="ph">+ add field…</span></span></div>
+      <div class="sub">Record id <span style="text-transform:none;font-weight:400">— the number that identifies a record (e.g. KUNNR, CUSTOMER_ID); shown in results and the cross reference</span></div>
       <div class="chips">${s.id_cols.map((c, k) => `<span class="chip">${esc(c)}<button class="x" onclick="removeId('${side}',${k})">×</button></span>`).join('')}
-        <span class="pick add" tabindex="0" onclick="pickId(this,'${side}')" onkeydown="pickKey(event,this)"><span class="ph">+ add column…</span></span></div>` : ''}
+        <span class="pick add" tabindex="0" onclick="pickId(this,'${side}')" onkeydown="pickKey(event,this)"><span class="ph">+ add column…</span></span></div>
+      ${s.id_cols.length > 2 ? `<div class="note">Record id holds ${s.id_cols.length} fields — fields to compare belong under <b>Fields to compare</b>.
+        <button class="btn btn-ghost btn-sm" onclick="idsToCompare('${side}')">Move them to Fields to compare</button></div>` : ''}` : ''}
   </div>`;
 }
 function wireDrops() {
@@ -476,13 +506,13 @@ async function saveSetup(columnsChanged = false) {
   const m = M.meta;
   const payload = {
     sides: Object.fromEntries(['a', 'b'].map(s => [s, { label: m.sides[s].label, main: m.sides[s].main, joins: m.sides[s].joins.filter(j => j.table && j.left && j.right), id_cols: m.sides[s].id_cols }])),
-    mapping: m.mapping.filter(p => p.a && p.b),
+    mapping: m.mapping.filter(p => p.a || p.b),
+    groups: m.groups || [],
     settings: { match: Number($('set-match').value) || m.settings.match, review: Number($('set-review').value) || 0 },
   };
   try {
     const body = await api(`/match/${cid()}/setup`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    const keepDraft = m.mapping.filter(p => !(p.a && p.b));
-    M.meta = body.data; M.meta.mapping.push(...keepDraft); M.summary = body.summary;
+    M.meta = body.data; M.summary = body.summary;
     $('map-saved').textContent = 'Saved ✓';
     setTimeout(() => $('map-saved').textContent = '', 1500);
     if (columnsChanged) { render(); loadColumns(); } else renderRunState();
@@ -505,6 +535,12 @@ function matches(q, side, name) {
   const c = colInfo(side, name) || { name };
   return [c.name, c.meaning, ...(c.sample || [])].join(' ').toLowerCase().includes(q);
 }
+function groupsList() {
+  const gs = (M.meta.groups || []).map(g => ({ ...g }));
+  M.meta.mapping.forEach(p => { if (p.group && !gs.some(g => g.name === p.group)) gs.push({ name: p.group, role: 'record' }); });
+  return gs;
+}
+const ROLE_TEXT = { record: 'decides if the record exists', detail: 'a detail of the record (e.g. address)' };
 function renderMap() {
   const card = $('map-card');
   const ready = M.meta && M.meta.sides.a.files.length && M.meta.sides.b.files.length;
@@ -512,41 +548,138 @@ function renderMap() {
   if (!ready) return;
   $('th-a').textContent = labelA() + ' field (A)'; $('th-b').textContent = labelB() + ' field (B)';
   const q = $('map-search').value.trim().toLowerCase();
-  const rows = M.meta.mapping.map((p, k) => ({ p, k })).filter(({ p }) => !q || matches(q, 'a', p.a) || matches(q, 'b', p.b));
+  const gs = groupsList();
   const ex = (side, name) => { const c = colInfo(side, name); return c ? esc((c.sample || []).slice(0, 2).join(' · ')) : ''; };
-  $('map-body').innerHTML = rows.map(({ p, k }) => `<tr class="${p.weight > 0 || p.key ? '' : 'off'}">
+  const groupOptions = cur => gs.map(g => `<option ${g.name === cur ? 'selected' : ''}>${esc(g.name)}</option>`).join('') + '<option value="__new">+ new group…</option>';
+  const pairRow = (p, k) => `<tr class="${p.weight > 0 || p.key ? '' : 'off'}">
+    <td class="cb"><input type="checkbox" ${M.sel.has(k) ? 'checked' : ''} onchange="toggleSel(${k}, this.checked)" /></td>
     <td>${pickBox(p.a, 'choose ' + esc(labelA()) + ' field…', `pickPair(this,${k},'a')`, colInfo('a', p.a)?.meaning)}</td>
     <td>${pickBox(p.b, 'choose ' + esc(labelB()) + ' field…', `pickPair(this,${k},'b')`, colInfo('b', p.b)?.meaning)}</td>
     <td><select onchange="setPair(${k},'method',this.value)">${METHODS.map(m => `<option ${m === p.method ? 'selected' : ''}>${m}</option>`).join('')}</select></td>
-    <td><select onchange="setPair(${k},'part',this.value)"><option value="record" ${p.part !== 'detail' ? 'selected' : ''}>record</option><option value="detail" ${p.part === 'detail' ? 'selected' : ''}>detail (address)</option></select></td>
+    <td><select onchange="setGroup(${k}, this.value)">${groupOptions(p.group)}${p.group ? '' : '<option selected value="">—</option>'}</select></td>
     <td><input type="number" class="w" min="0" max="10" step="0.5" value="${p.weight}" onchange="setPair(${k},'weight',Number(this.value))" /></td>
     <td style="text-align:center"><input type="checkbox" ${p.key ? 'checked' : ''} onchange="setPair(${k},'key',this.checked)" /></td>
     <td><div class="sample" title="${ex('a', p.a)}">A: ${ex('a', p.a)}</div><div class="sample" title="${ex('b', p.b)}">B: ${ex('b', p.b)}</div>
       ${p.why ? `<div class="sample">suggested: ${esc(p.why)}</div>` : ''}</td>
-    <td><button class="x" title="Remove pair" onclick="removePair(${k})">×</button></td></tr>`).join('');
-  $('map-empty').textContent = !M.cols ? 'Reading columns…' : !M.meta.mapping.length ? 'No pairs yet: click ✦ Suggest map, or click a column below.' : (rows.length ? '' : 'No pair matches the search.');
+    <td><button class="x" title="Remove pair" onclick="removePair(${k})">×</button></td></tr>`;
+  const shown = M.meta.mapping.map((p, k) => ({ p, k })).filter(({ p }) => !q || matches(q, 'a', p.a) || matches(q, 'b', p.b) || (p.group || '').toLowerCase().includes(q));
+  let html = '';
+  gs.forEach((g, gi) => {
+    const rows = shown.filter(({ p }) => p.group === g.name);
+    if (q && !rows.length) return;
+    html += `<tr class="grp"><td colspan="9"><div class="actions" style="gap:.5rem">
+      <input class="gname" value="${esc(g.name)}" onchange="renameGroup(${gi}, this.value)" aria-label="Group name" />
+      <select onchange="setRole(${gi}, this.value)" aria-label="What the group decides">${Object.entries(ROLE_TEXT).map(([v, t]) => `<option value="${v}" ${g.role === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <span class="muted">${rows.length} field${rows.length === 1 ? '' : 's'}</span>
+      <button class="x" style="margin-left:auto" title="Remove group (its fields go to Other)" onclick="deleteGroup(${gi})">×</button></div></td></tr>`
+      + (rows.map(({ p, k }) => pairRow(p, k)).join('') || '<tr><td></td><td colspan="8" class="muted">No field yet — tick fields and use “put in group…”, or change a field\'s group.</td></tr>');
+  });
+  const loose = shown.filter(({ p }) => !p.group);
+  if (loose.length) html += `<tr class="grp"><td colspan="9"><b>Not grouped yet</b> <span class="muted">— saved fields get a group from their kind</span></td></tr>` + loose.map(({ p, k }) => pairRow(p, k)).join('');
+  $('map-body').innerHTML = html;
+  $('move-to').innerHTML = '<option value="">put in group…</option>' + gs.map(g => `<option>${esc(g.name)}</option>`).join('') + '<option value="__new">+ new group…</option>';
+  $('map-empty').textContent = !M.cols ? 'Reading columns…' : !M.meta.mapping.length ? 'No fields yet: add Fields to compare above, click ✦ Suggest map, or click a column below.' : (shown.length ? '' : 'No field matches the search.');
   ['a', 'b'].forEach(side => {
     const used = new Set(M.meta.mapping.map(p => p[side]));
     const list = (M.cols?.[side].columns || []).filter(c => matches(q, side, c.name));
-    $(`cols-${side}-title`).textContent = `${side === 'a' ? labelA() : labelB()} columns (${side.toUpperCase()}) — ${fmt(M.cols?.[side].rows)} rows · click to map`;
-    $('cols-' + side).innerHTML = list.map(c => `<div class="col ${used.has(c.name) ? 'used' : ''}" onclick="pickColumn('${side}', ${JSON.stringify(c.name).replace(/"/g, '&quot;')})" title="${esc(c.meaning)}">
+    $(`cols-${side}-title`).textContent = `${side === 'a' ? labelA() : labelB()} columns (${side.toUpperCase()}) — ${fmt(M.cols?.[side].rows)} rows · click to compare`;
+    $('cols-' + side).innerHTML = list.map(c => `<div class="col ${used.has(c.name) ? 'used' : ''}" onclick="addCompare('${side}', [${jsq(c.name)}])" title="${esc(c.meaning)}">
       <span class="n">${esc(c.name)}</span><span class="muted">${c.fill}%</span><span class="m">${esc(c.meaning || (c.sample || []).join(' · '))}</span></div>`).join('') || '<div class="col muted">No column matches.</div>';
   });
 }
-function setPair(k, key, v) { M.meta.mapping[k][key] = v; delete M.meta.mapping[k].why; if (['weight', 'key', 'a', 'b'].includes(key)) renderMap(); saveSoon(); }
-function removePair(k) { M.meta.mapping.splice(k, 1); renderMap(); saveSoon(); }
-function addPair(a = '', b = '') { M.meta.mapping.push({ a, b, method: 'text', part: 'record', weight: 1, key: false }); renderMap(); }
-function pickColumn(side, name) {
-  const open = M.meta.mapping.find(p => !p[side]);
-  if (open) open[side] = name; else addPair(side === 'a' ? name : '', side === 'b' ? name : '');
+function setPair(k, key, v) { M.meta.mapping[k][key] = v; delete M.meta.mapping[k].why; if (['weight', 'key', 'a', 'b'].includes(key)) { renderMap(); render(); } saveSoon(); if (key === 'a' || key === 'b') autoPair(); }
+function removePair(k) { M.meta.mapping.splice(k, 1); M.sel.clear(); render(); saveSoon(); }
+function addPair(a = '', b = '', group = '') { M.meta.mapping.push({ a, b, method: 'text', group, weight: 1, key: false }); renderMap(); }
+function toggleSel(k, on) { on ? M.sel.add(k) : M.sel.delete(k); }
+function selectAll(on) { M.sel.clear(); if (on) M.meta.mapping.forEach((_p, k) => M.sel.add(k)); renderMap(); }
+function askGroupName() {
+  const name = (prompt('Name of the new group (e.g. Address, Name, Contact):') || '').trim();
+  if (!name) return '';
+  if (!(M.meta.groups || []).some(g => g.name === name)) (M.meta.groups = M.meta.groups || []).push({ name, role: /addr|location|ship|bill/i.test(name) ? 'detail' : 'record' });
+  return name;
+}
+function setGroup(k, name) {
+  if (name === '__new') name = askGroupName();
+  if (!name) { renderMap(); return; }
+  M.meta.mapping[k].group = name; renderMap(); saveSoon();
+}
+function moveSelected(name) {
+  if (!name) return;
+  if (!M.sel.size) { toast('Tick the fields to group first.', 'error'); return; }
+  if (name === '__new') name = askGroupName();
+  if (!name) return;
+  M.sel.forEach(k => { if (M.meta.mapping[k]) M.meta.mapping[k].group = name; });
+  toast(`${M.sel.size} field${M.sel.size === 1 ? '' : 's'} put in group ${name}`, 'success');
+  M.sel.clear(); $('map-all').checked = false; renderMap(); saveSoon();
+}
+function addGroup() { if (askGroupName()) { renderMap(); saveSoon(); } }
+function renameGroup(gi, name) {
+  name = name.trim(); const gs = groupsList(), old = gs[gi].name;
+  if (!name || name === old) { renderMap(); return; }
+  M.meta.groups = gs.map(g => g.name === old ? { ...g, name } : g).filter((g, i, all) => all.findIndex(x => x.name === g.name) === i);
+  M.meta.mapping.forEach(p => { if (p.group === old) p.group = name; });
   renderMap(); saveSoon();
+}
+function setRole(gi, role) { const gs = groupsList(); gs[gi].role = role; M.meta.groups = gs; saveSoon(); }
+function deleteGroup(gi) {
+  const gs = groupsList(), old = gs[gi].name;
+  const n = M.meta.mapping.filter(p => p.group === old).length;
+  if (n && !confirm(`Remove the group ${old}? Its ${n} field(s) go to the group Other.`)) return;
+  M.meta.mapping.forEach(p => { if (p.group === old) p.group = 'Other'; });
+  M.meta.groups = gs.filter(g => g.name !== old);
+  if (n && !M.meta.groups.some(g => g.name === 'Other')) M.meta.groups.push({ name: 'Other', role: 'record' });
+  renderMap(); saveSoon();
+}
+// fields to compare = the fields of each side in the map
+function compareFields(side) { return [...new Set(M.meta.mapping.map(p => p[side]).filter(Boolean))]; }
+async function addCompare(side, names) {
+  const other = side === 'a' ? 'b' : 'a';
+  let added = 0;
+  for (const name of names) {
+    if (!name || M.meta.mapping.some(p => p[side] === name)) continue;
+    M.meta.mapping.push({ [side]: name, [other]: '', method: 'text', group: '', weight: 1, key: false }); added++;
+  }
+  if (!added) { toast('Already compared.', 'info'); return; }
+  render(); await autoPair(); await saveSetup();
+}
+async function autoPair() {
+  const openA = M.meta.mapping.filter(p => p.a && !p.b).map(p => p.a), openB = M.meta.mapping.filter(p => p.b && !p.a).map(p => p.b);
+  if (!openA.length || !openB.length) return;
+  try {
+    const pairs = (await api(`/match/${cid()}/suggest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ a: openA, b: openB }) })).data || [];
+    for (const s of pairs) {
+      const ra = M.meta.mapping.find(p => p.a === s.a && !p.b), rb = M.meta.mapping.findIndex(p => p.b === s.b && !p.a);
+      if (!ra || rb < 0) continue;
+      Object.assign(ra, { b: s.b, method: s.method, weight: s.weight, key: s.key, group: ra.group || s.group, why: s.why });
+      M.meta.mapping.splice(rb, 1);
+    }
+    if (pairs.length) toast(`${pairs.length} field${pairs.length === 1 ? '' : 's'} paired automatically — check them in the field map`, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+  render();
+}
+function dropCompare(side, name) {
+  M.meta.mapping.forEach(p => { if (p[side] === name) p[side] = ''; });
+  M.meta.mapping = M.meta.mapping.filter(p => p.a || p.b);
+  M.sel.clear(); render(); saveSoon();
+}
+function guessId(side) {
+  const cols = (M.cols?.[side].columns || []).map(c => c.name);
+  return cols.find(c => /^(KUNNR|LIFNR|PARTNER|MATNR)$/i.test(c) || /(CUSTOMER|VENDOR|SUPPLIER|PARTNER|ACCOUNT)_?(ID|NO|NUMBER)$/i.test(c))
+    || cols.find(c => /(_ID|ID)$/i.test(c) && !/ADDRESS/i.test(c)) || cols.find(c => !/^MANDT$/i.test(c)) || '';
+}
+async function idsToCompare(side) {
+  const s = M.meta.sides[side], names = [...s.id_cols];
+  const id = guessId(side);
+  s.id_cols = id ? [id] : [];
+  await addCompare(side, names);
+  toast(`Record id is now ${id || 'empty'} — change it if needed.`, 'info');
 }
 async function suggestMap(quiet = false) {
   if (!quiet && M.meta.mapping.length && !confirm('Replace the current field map with the suggestion?')) return;
   const btn = $('suggest-btn'); btn.disabled = true;
   try {
     const s = (await api(`/match/${cid()}/suggest`, { method: 'POST' })).data || [];
-    if (s.length) { M.meta.mapping = s; await saveSetup(); toast(`${s.length} field pairs suggested — check them, then run the match`, 'success'); }
+    if (s.length) { M.meta.mapping = s; M.meta.groups = []; await saveSetup(); render(); toast(`${s.length} field pairs suggested in groups — check them, then run the match`, 'success'); }
     else if (!quiet) toast('No pairs found: map the fields by hand.', 'error');
   } catch (e) { toast(e.message, 'error'); }
   btn.disabled = false; renderMap();
@@ -609,6 +742,7 @@ $('picker-q').addEventListener('keydown', e => {
 document.addEventListener('mousedown', e => { if (P.pick && !$('picker').contains(e.target) && !P.anchor?.contains(e.target)) closePicker(); });
 window.addEventListener('resize', () => P.pick && closePicker());
 function pickPair(el, k, side) { openPicker(el, sideItems(side), M.meta.mapping[k][side], v => setPair(k, side, v)); }
+function pickCompare(el, side) { openPicker(el, sideItems(side).filter(c => !compareFields(side).includes(c.name)), '', v => addCompare(side, [v])); }
 function pickId(el, side) { openPicker(el, sideItems(side).filter(c => !M.meta.sides[side].id_cols.includes(c.name)), '', v => addId(side, v)); }
 function pickJoin(el, side, k, key) {
   const j = M.meta.sides[side].joins[k];
@@ -695,23 +829,30 @@ function renderResults() {
   card.classList.toggle('hide', !s);
   $('search-card').classList.toggle('hide', !(M.meta && M.meta.sides.a.files.length && M.meta.sides.b.files.length));
   if (!s) return;
-  $('res-sub').textContent = `— ${labelB()} rows compared with ${labelA()}`;
+  $('res-sub').textContent = `— ${labelB()} records compared with ${labelA()}, group by group`;
   $('rh-a').textContent = `Best match in ${labelA()}`; $('rh-b').textContent = `${labelB()} record`;
   $('dl-report').href = `/match/${cid()}/download`; $('dl-load').href = `/match/${cid()}/download?what=load`;
-  const c = s.counts, tiles = [
-    ['', 'All rows', Object.values(c).reduce((a, b) => a + b, 0)],
-    ['exists', `Exist in ${labelA()} — skip`, c.exists], ['new_detail', 'Exist, new address/detail — load detail only', c.new_detail],
-    ['review', 'Review — not sure', c.review], ['new', `New — load into ${labelA()}`, c.new],
-    ['shared_a', `${labelB()} rows sharing one ${labelA()} record`, s.shared_a],
-  ];
-  $('stats').innerHTML = tiles.map(([k, label, n]) => `<div class="stat ${k} ${M.status === k ? 'on' : ''}" onclick="M.status='${k}';M.offset=0;loadRows();renderResults()"><b>${fmt(n)}</b><span>${esc(label)}</span></div>`).join('')
+  const c = s.counts, L = s.labels || {};
+  const tiles = [['', 'All records', Object.values(c).reduce((a, b) => a + b, 0), '']]
+    .concat(ORDER.filter(k => L[k]).map(k => [k, L[k].label, c[k] || 0, L[k].action]))
+    .concat(s.shared_a ? [['shared_a', `${labelB()} records sharing one ${labelA()} record (duplicates in ${labelB()}?)`, s.shared_a, '']] : []);
+  $('stats').innerHTML = tiles.map(([k, label, n, action]) => `<div class="stat ${k} ${M.status === k && !M.pattern ? 'on' : ''}" title="${esc(action)}" onclick="M.status='${k}';M.pattern='';M.offset=0;loadRows();renderResults()"><b>${fmt(n)}</b><span>${esc(label)}</span>${action ? `<span style="display:block;font-size:.7rem">${esc(action)}</span>` : ''}</div>`).join('')
     + (s.decided ? `<div class="stat" style="cursor:default"><b>${fmt(s.decided)}</b><span>decided by you</span></div>` : '');
+  const groups = s.groups || [];
+  $('combos-box').classList.toggle('hide', groups.length < 2 || !(s.patterns || []).length);
+  $('combos-head').innerHTML = `<tr>${groups.map(g => `<th>${esc(g.name)}</th>`).join('')}<th class="num">Records</th><th>Outcome</th></tr>`;
+  $('combos-body').innerHTML = (s.patterns || []).slice(0, 15).map(p => {
+    const marks = Object.fromEntries(p.pattern.split(' · ').filter(x => x.includes(' ')).map(x => { const i = x.lastIndexOf(' '); return [x.slice(0, i), x.slice(i + 1)]; }));
+    return `<tr class="${M.pattern === p.pattern && M.status === p.final ? 'on' : ''}" onclick="M.pattern=${jsq(p.pattern)};M.status='${p.final}';M.offset=0;loadRows();renderResults()">
+      ${groups.map(g => { const m = marks[g.name] || '–'; return `<td class="mk ${{ '✓': 'hi', '~': 'mid', '✗': 'lo' }[m] || 'na'}" style="text-align:center">${m}</td>`; }).join('')}
+      <td class="num">${fmt(p.count)}</td><td><span class="st ${p.final}">${esc(labelOf(p.final))}</span></td></tr>`;
+  }).join('');
   $('bulk-same').classList.toggle('hide', M.status !== 'review'); $('bulk-diff').classList.toggle('hide', M.status !== 'review');
 }
 async function loadRows() {
   if (!cid() || !M.summary) return;
   const q = $('res-q').value.trim();
-  const url = `/match/${cid()}/results?status=${encodeURIComponent(M.status)}&q=${encodeURIComponent(q)}&offset=${M.offset}&limit=${M.limit}&sort=${$('res-sort').value}`;
+  const url = `/match/${cid()}/results?status=${encodeURIComponent(M.status)}&pattern=${encodeURIComponent(M.pattern)}&q=${encodeURIComponent(q)}&offset=${M.offset}&limit=${M.limit}&sort=${$('res-sort').value}`;
   try {
     const d = (await api(url)).data;
     M.rows = d.rows; M.total = d.total;
@@ -719,32 +860,37 @@ async function loadRows() {
     renderRows();
   } catch (e) { toast(e.message, 'error'); }
 }
-function simClass(v) { return v == null ? '' : v >= 90 ? 'hi' : v >= 70 ? 'mid' : 'lo'; }
+function simClass(v) { const hi = M.meta?.settings.match ?? 90, lo = M.meta?.settings.review ?? 70; return v == null ? 'na' : v >= hi ? 'hi' : v >= lo ? 'mid' : 'lo'; }
 function renderRows() {
+  const th = 'style="background:none;color:var(--text-muted);font-size:.68rem"';
   const show = (M.rows || []).map(r => {
-    const key = r.fields.find(f => f.part === 'record') || r.fields[0] || {};
+    const first = (r.groups.find(g => g.role === 'record' && g.fields.length) || r.groups.find(g => g.fields.length) || { fields: [] }).fields[0] || {};
     const main = `<tr class="main" onclick="toggleRow(${r.b_row})">
-      <td><span class="st ${r.final}">${LABEL[r.final]}</span>${r.decision ? '<div class="muted" style="font-size:.7rem">decided by you</div>' : ''}${r.a_hits > 1 ? `<div class="muted" style="font-size:.7rem">${r.a_hits} ${esc(labelB())} rows → this ${esc(labelA())} record</div>` : ''}</td>
-      <td class="num">${r.score ?? ''}</td>
-      <td><b>${esc(r.b_id)}</b><div class="sample">${esc(key.vb || '')}</div></td>
-      <td>${r.a_row >= 0 ? `<b>${esc(r.a_id)}</b><div class="sample">${esc(key.va || '')}</div>` : '<span class="muted">—</span>'}</td>
-      <td class="sample" style="max-width:320px" title="${esc(r.reason)}">${esc(r.reason)}</td></tr>`;
+      <td><span class="st ${r.final}">${esc(labelOf(r.final))}</span>${r.decision ? '<div class="muted" style="font-size:.7rem">decided by you</div>' : ''}${r.a_hits > 1 ? `<div class="muted" style="font-size:.7rem">${r.a_hits} ${esc(labelB())} records → this ${esc(labelA())} record</div>` : ''}</td>
+      <td class="num">${r.score != null ? Math.round(r.score) : ''}</td>
+      <td><div class="gchips">${r.groups.filter(g => g.fields.length).map(g => `<span class="gchip ${simClass(g.score)}" title="${esc(g.note)}">${esc(g.name)} ${g.score == null ? '–' : Math.round(g.score)}</span>`).join('')}</div></td>
+      <td><b>${esc(r.b_id)}</b><div class="sample">${esc(first.vb || '')}</div></td>
+      <td>${r.a_row >= 0 ? `<b>${esc(r.a_id)}</b><div class="sample">${esc(first.va || '')}</div>` : '<span class="muted">—</span>'}</td></tr>`;
     if (!M.open.has(r.b_row)) return main;
     return main + `<tr class="detail"><td colspan="5">
-      <table class="cmp"><tr><th style="background:none;color:var(--text-muted)">${esc(labelB())} field</th><th style="background:none;color:var(--text-muted)">${esc(labelB())} value</th><th style="background:none;color:var(--text-muted)">${esc(labelA())} value</th><th style="background:none;color:var(--text-muted)">${esc(labelA())} field</th><th style="background:none;color:var(--text-muted)">Similar</th></tr>
-      ${r.fields.map(f => `<tr><td class="muted">${esc(f.b)}${f.part === 'detail' ? ' <span class="tag">detail</span>' : ''}</td><td>${esc(f.vb)}</td><td>${esc(f.va)}</td><td class="muted">${esc(f.a)}</td>
-        <td class="sim ${simClass(f.sim)}">${f.sim == null ? '<span class="muted">—</span>' : f.sim + '%'}</td></tr>`).join('')}</table>
-      <div class="muted" style="margin-top:.3rem">${esc(r.b_source)}${r.a_source ? ' · ' + esc(r.a_source) : ''} · record score ${r.record ?? '—'}${r.detail != null ? ', detail score ' + r.detail : ''}${r.second ? ', next best ' + r.second : ''}</div>
+      ${r.groups.filter(g => g.fields.length).map(g => `<div class="gblock"><div class="gh"><b>${esc(g.name)}</b>
+          <span class="muted">${g.role === 'detail' ? 'detail of the record' : 'decides if the record exists'}</span>
+          <span class="gchip ${simClass(g.score)}">${g.score == null ? 'nothing to compare' : Math.round(g.score) + '%'}</span>
+          ${g.note ? `<span class="muted">${esc(g.note)}</span>` : ''}</div>
+        <table class="cmp"><tr><th ${th}>${esc(labelB())} field</th><th ${th}>${esc(labelB())} value</th><th ${th}>${esc(labelA())} value</th><th ${th}>${esc(labelA())} field</th><th ${th}>Similar</th></tr>
+        ${g.fields.map(f => `<tr><td class="muted">${esc(f.b)}${f.key ? ' <span class="tag">key</span>' : ''}</td><td>${esc(f.vb)}</td><td>${esc(f.va)}</td><td class="muted">${esc(f.a)}</td>
+          <td class="sim ${simClass(f.sim)}">${f.sim == null ? '<span class="muted">—</span>' : f.sim + '%'}</td></tr>`).join('')}</table></div>`).join('')}
+      <div class="muted" style="margin-top:.3rem">${esc(r.b_source)}${r.a_source ? ' · ' + esc(r.a_source) : ''}${r.second ? ' · next best match scored ' + Math.round(r.second) : ''}</div>
       ${r.a_row >= 0 ? `<div class="decide">
-        <button class="btn btn-secondary btn-sm" onclick="decide(${r.b_row},'same')">✓ Same — skip</button>
-        <button class="btn btn-secondary btn-sm" onclick="decide(${r.b_row},'new_detail')">Same, new address — load address</button>
+        <button class="btn btn-secondary btn-sm" onclick="decide(${r.b_row},'same')">✓ Same record — skip</button>
+        <button class="btn btn-secondary btn-sm" onclick="decide(${r.b_row},'new_detail')">Same record, new address — load the address</button>
         <button class="btn btn-secondary btn-sm" onclick="decide(${r.b_row},'different')">✗ Different — load</button>
         ${r.decision ? `<button class="btn btn-ghost btn-sm" onclick="decide(${r.b_row},'')">Undo my decision</button>` : ''}</div>` : ''}
     </td></tr>`;
   }).join('');
   $('res-body').innerHTML = show || '<tr><td colspan="5" class="muted">No rows.</td></tr>';
   const end = Math.min(M.offset + M.limit, M.total);
-  $('pager-text').textContent = M.total ? `${fmt(M.offset + 1)}–${fmt(end)} of ${fmt(M.total)}` : '';
+  $('pager-text').textContent = M.total ? `${fmt(M.offset + 1)}–${fmt(end)} of ${fmt(M.total)}` + (M.pattern ? ` · ${M.pattern}` : '') : '';
 }
 function toggleRow(br) { M.open.has(br) ? M.open.delete(br) : M.open.add(br); renderRows(); }
 function page(d) { const n = M.offset + d * M.limit; if (n < 0 || n >= M.total) return; M.offset = n; loadRows(); }
@@ -770,8 +916,8 @@ async function loadReports() {
     const body = await api(`/match/${cid()}/reports`);
     const list = body.data || [];
     if (body.error) { $('reports').textContent = body.error; return; }
-    $('reports').innerHTML = list.length ? `<table class="reports"><thead><tr><th>Stored</th><th class="num">Exists</th><th class="num">New detail</th><th class="num">Review</th><th class="num">New</th><th>Note</th><th></th></tr></thead><tbody>
-      ${list.map(r => `<tr><td>${new Date(r.created_at).toLocaleString()}</td><td class="num">${fmt(r.counts.exists)}</td><td class="num">${fmt(r.counts.new_detail)}</td><td class="num">${fmt(r.counts.review)}</td><td class="num">${fmt(r.counts.new)}</td>
+    $('reports').innerHTML = list.length ? `<table class="reports"><thead><tr><th>Stored</th><th class="num">Exists</th><th class="num">New address</th><th class="num">Address elsewhere</th><th class="num">Review</th><th class="num">New</th><th>Note</th><th></th></tr></thead><tbody>
+      ${list.map(r => `<tr><td>${new Date(r.created_at).toLocaleString()}</td><td class="num">${fmt(r.counts.exists)}</td><td class="num">${fmt(r.counts.new_detail)}</td><td class="num">${fmt(r.counts.other_record)}</td><td class="num">${fmt(r.counts.review)}</td><td class="num">${fmt(r.counts.new)}</td>
         <td class="muted">${esc(r.note)}</td><td><a class="btn btn-ghost btn-sm" href="/match/reports/${r.report_id}/download">⇩ Download</a><button class="x" title="Delete stored report" onclick="deleteReport('${r.report_id}')">×</button></td></tr>`).join('')}</tbody></table>`
       : 'No stored report yet — one is stored when a run finishes.';
   } catch (e) { $('reports').textContent = e.message; }
@@ -795,7 +941,7 @@ async function searchBoth() {
     $('found').innerHTML = ['a', 'b'].map(side => {
       const r = d[side];
       return `<div><div class="sub">${esc(side === 'a' ? labelA() : labelB())} — ${fmt(r.total)} row${r.total === 1 ? '' : 's'}${r.total > r.rows.length ? ` (first ${r.rows.length})` : ''}</div>
-        ${r.rows.map(h => `<div class="hit">${h.status ? `<span class="st ${h.status}">${LABEL[h.status]}</span> ` : ''}<span class="kv">${Object.entries(h.values).map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(' · ')}</span>
+        ${r.rows.map(h => `<div class="hit">${h.status ? `<span class="st ${h.status}">${esc(labelOf(h.status))}</span> ` : ''}<span class="kv">${Object.entries(h.values).map(([k, v]) => `<b>${esc(k)}</b> ${esc(v)}`).join(' · ')}</span>
           <div class="src">${esc(h.source)}</div></div>`).join('') || '<div class="muted">Not found.</div>'}</div>`;
     }).join('');
   } catch (e) { $('found').innerHTML = ''; toast(e.message, 'error'); }

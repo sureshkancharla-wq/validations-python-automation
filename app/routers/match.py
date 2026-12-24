@@ -13,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
 from app.config import MAX_UPLOAD_BYTES
-from app.services import cross_match, field_meanings, match_reports, progress
+from app.services import cross_match, field_meanings, match_excel, match_reports, progress
 from app.services.normalize import to_xlsx
 
 logger = logging.getLogger(__name__)
@@ -117,15 +117,19 @@ async def save_setup(cid: str, payload: dict = Body(...)) -> JSONResponse:
     if "mapping" in payload:
         mapping = []
         for m in payload["mapping"]:
-            if not m.get("a") or not m.get("b"):
-                continue
+            if not m.get("a") and not m.get("b"):
+                continue                       # a field picked on one side waits there for its partner
             mapping.append({
-                "a": str(m["a"]), "b": str(m["b"]),
+                "a": str(m.get("a") or ""), "b": str(m.get("b") or ""),
                 "method": m.get("method") if m.get("method") in cross_match.METHODS else "text",
-                "part": "detail" if m.get("part") == "detail" else "record",
+                "group": str(m.get("group") or cross_match.pair_group(m)).strip()[:60] or "Other",
                 "weight": min(10.0, max(0.0, float(m.get("weight") or 0))), "key": bool(m.get("key")),
             })
         meta["mapping"] = mapping
+    if "groups" in payload:
+        meta["groups"] = [{"name": str(g.get("name") or "").strip()[:60], "role": "detail" if g.get("role") == "detail" else "record"}
+                          for g in payload["groups"] or [] if str(g.get("name") or "").strip()]
+    meta["groups"] = cross_match.groups_of(meta)
     if "settings" in payload:
         s = payload["settings"] or {}
         match = min(100.0, max(1.0, float(s.get("match", meta["settings"]["match"]))))
@@ -159,15 +163,20 @@ async def columns(cid: str) -> JSONResponse:
         raise HTTPException(400, str(exc)) from None
 
 
-def _suggest(cid: str) -> list[dict[str, Any]]:
+def _suggest(cid: str, only_a: list[str] | None, only_b: list[str] | None) -> list[dict[str, Any]]:
     meta = cross_match.get(cid)
-    return cross_match.suggest_mapping(cross_match.dataset(cid, meta, "a"), cross_match.dataset(cid, meta, "b"))
+    return cross_match.suggest_mapping(cross_match.dataset(cid, meta, "a"), cross_match.dataset(cid, meta, "b"),
+                                       only_a, only_b)
 
 
 @router.post("/{cid}/suggest")
-async def suggest(cid: str) -> JSONResponse:
+async def suggest(cid: str, payload: dict | None = Body(None)) -> JSONResponse:
+    """Field pairs that look alike; with {"a": [...], "b": [...]} only among these columns (fields picked to compare)."""
     _meta(cid)
-    return _ok(await run_in_threadpool(_suggest, cid))
+    payload = payload or {}
+    only_a = [str(c) for c in payload["a"]] if isinstance(payload.get("a"), list) else None
+    only_b = [str(c) for c in payload["b"]] if isinstance(payload.get("b"), list) else None
+    return _ok(await run_in_threadpool(_suggest, cid, only_a, only_b))
 
 
 # ── Matching runs as a server job, like profiling: leaving the page does not stop it ──────────────────────────
@@ -216,14 +225,14 @@ def _store_report(cid: str, note: str) -> dict[str, Any]:
     """Build the Excel report of the current results and keep it in the database."""
     meta = cross_match.get(cid)
     summary = cross_match.summary(cid) or {}
-    content = to_xlsx(cross_match.report_frames(cid))
+    content = match_excel.build(cid)
     return match_reports.save(meta, summary, content, note)
 
 
 @router.post("/{cid}/run")
 async def start_run(cid: str) -> JSONResponse:
     meta = _meta(cid)
-    if not meta["mapping"]:
+    if not any(m.get("a") and m.get("b") for m in meta["mapping"]):
         raise HTTPException(400, "Map at least one field of the two systems first.")
     with _jobs_lock:
         running = next((k for k, v in _jobs.items() if v.get("cid") == cid and v["state"] in ("running", "queued")), None)
@@ -245,9 +254,9 @@ async def job_state(job: str) -> JSONResponse:
 
 @router.get("/{cid}/results")
 async def results(cid: str, status: str = "", q: str = "", offset: int = Query(0, ge=0),
-                  limit: int = Query(50, ge=1, le=500), sort: str = "") -> JSONResponse:
+                  limit: int = Query(50, ge=1, le=500), sort: str = "", pattern: str = "") -> JSONResponse:
     _meta(cid)
-    return _ok(await run_in_threadpool(cross_match.rows_page, cid, status, q, offset, limit, sort))
+    return _ok(await run_in_threadpool(cross_match.rows_page, cid, status, q, offset, limit, sort, pattern))
 
 
 @router.post("/{cid}/decision")
@@ -314,10 +323,13 @@ async def delete_report(report_id: str) -> JSONResponse:
 async def download(cid: str, what: str = "report") -> Response:
     meta = _meta(cid)
     try:
-        frames = await run_in_threadpool(cross_match.report_frames, cid, what)
+        if what == "load":
+            frame = await run_in_threadpool(cross_match.load_frame, cid)
+            content = await run_in_threadpool(to_xlsx, {f"Load into {meta['sides']['a']['label']}"[:31]: frame})
+        else:
+            content = await run_in_threadpool(match_excel.build, cid)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    content = await run_in_threadpool(to_xlsx, frames)
     safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in meta["name"])[:60] or "match"
     name = f"{safe}_{'load_file' if what == 'load' else 'match_report'}.xlsx"
     return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
