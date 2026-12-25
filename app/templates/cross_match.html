@@ -558,11 +558,14 @@ const saveSoon = debounce(saveSetup, 500);
 
 // ── Columns and the field map ────────────────────────────────
 async function loadColumns() {
-  if (!cid() || !M.meta.sides.a.files.length || !M.meta.sides.b.files.length) { M.cols = null; renderMap(); return; }
+  // each side's columns as soon as it has files: fields can be picked before the other system is loaded
+  if (!cid() || (!M.meta.sides.a.files.length && !M.meta.sides.b.files.length)) { M.cols = null; renderMap(); return; }
   $('map-empty').textContent = 'Reading columns…';
   try { M.cols = (await api(`/match/${cid()}/columns`)).data; }
   catch (e) { M.cols = null; toast(e.message, 'error'); }
-  if (M.cols && !M.meta.mapping.length) await suggestMap(true);
+  const both = M.meta.sides.a.files.length && M.meta.sides.b.files.length;
+  if (M.cols && both && !M.meta.mapping.length) await suggestMap(true);
+  else if (M.cols && both && M.meta.mapping.some(p => !p.a !== !p.b)) { await autoPair(); await saveSetup(); }   // fields picked before
   render();
 }
 function colInfo(side, name) { return M.cols?.[side].columns.find(c => c.name === name); }
@@ -714,15 +717,22 @@ async function addCompare(side, names) {
 }
 async function autoPair() {
   const openA = M.meta.mapping.filter(p => p.a && !p.b).map(p => p.a), openB = M.meta.mapping.filter(p => p.b && !p.a).map(p => p.b);
-  if (!openA.length || !openB.length) return;
+  if (!openA.length && !openB.length) return;
+  if (!M.meta.sides.a.files.length || !M.meta.sides.b.files.length) return;      // the other system is not loaded yet
+  // fields open on both sides are paired among themselves; fields open on one side only, with any column of the other
+  const body = openA.length && openB.length ? { a: openA, b: openB } : openA.length ? { a: openA } : { b: openB };
+  const usedA = new Set(M.meta.mapping.map(p => p.a).filter(Boolean)), usedB = new Set(M.meta.mapping.map(p => p.b).filter(Boolean));
   try {
-    const pairs = (await api(`/match/${cid()}/suggest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ a: openA, b: openB }) })).data || [];
+    const pairs = (await api(`/match/${cid()}/suggest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).data || [];
+    let paired = 0;
     for (const s of pairs) {
       const ra = M.meta.mapping.find(p => p.a === s.a && !p.b), rb = M.meta.mapping.findIndex(p => p.b === s.b && !p.a);
-      if (!ra || rb < 0) continue;
-      Object.assign(ra, { b: s.b, method: s.method, weight: s.weight, key: s.key, group: ra.group || s.group, why: s.why });
-      M.meta.mapping.splice(rb, 1);
+      const how = { method: s.method, weight: s.weight, key: s.key, why: s.why };
+      if (ra && rb >= 0) { Object.assign(ra, { b: s.b, ...how, group: ra.group || s.group }); M.meta.mapping.splice(rb, 1); paired++; }
+      else if (ra && !usedB.has(s.b)) { Object.assign(ra, { b: s.b, ...how, group: ra.group || s.group }); usedB.add(s.b); paired++; }
+      else if (rb >= 0 && !usedA.has(s.a)) { const p = M.meta.mapping[rb]; Object.assign(p, { a: s.a, ...how, group: p.group || s.group }); usedA.add(s.a); paired++; }
     }
+    pairs.length = paired;
     if (pairs.length) toast(`${pairs.length} field${pairs.length === 1 ? '' : 's'} paired automatically — check them in the field map`, 'success');
   } catch (e) { toast(e.message, 'error'); }
   render();
@@ -761,7 +771,11 @@ function pickBox(value, placeholder, onclick, title = '') {
   return `<span class="pick" tabindex="0" title="${esc(title || value || '')}" onclick="${onclick}" onkeydown="pickKey(event,this)">${value ? `<span class="v">${esc(value)}</span>` : `<span class="ph">${placeholder}</span>`}</span>`;
 }
 function pickKey(e, el) { if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); el.click(); } }
-function sideItems(side) { return (M.cols?.[side].columns || []).map(c => ({ name: c.name, fill: c.fill, meaning: c.meaning, sample: c.sample || [] })); }
+function sideItems(side) {
+  const cols = M.cols?.[side]?.columns;
+  if (cols && cols.length) return cols.map(c => ({ name: c.name, fill: c.fill, meaning: c.meaning, sample: c.sample || [] }));
+  return mainColumns(side).map(name => ({ name, sample: [] }));     // column details still loading
+}
 function openPicker(anchor, items, current, pick) {
   Object.assign(P, { items, pick, anchor, current: current || '', on: 0 });
   const box = $('picker'), r = anchor.getBoundingClientRect();

@@ -138,6 +138,8 @@ def _decode(content: bytes) -> str:
 
 
 _RULE_LINE = re.compile(r"^[\s\-=_|+*]*$")       # SAP list output: ------ and |----|----| lines
+csv.field_size_limit(2**31 - 1)                  # a long text value is no error (the default stops at 128 KB)
+_RUNAWAY_BREAKS = 20                             # a quoted value spanning more lines than this is a stray quote
 _DELIMITERS = ("\t", "|", ";", ",")
 
 
@@ -180,6 +182,31 @@ def _unique(names: list[str]) -> list[str]:
     return out
 
 
+def _records(lines: list[str], delimiter: str, common: int) -> list[list[str]]:
+    """Records of the file. Quotes around values ("Smith, John") are understood. A quote that is never closed (a name
+    like 24" PIPES at the start of a value, or a cut-off export) would make the rest of the file one value: then
+    every line is read on its own, so a stray quote spoils nothing beyond its own line."""
+    try:
+        rows = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter, quotechar='"'))
+        runaway = any("\n" in f and (len(r) != common or f.count("\n") > _RUNAWAY_BREAKS
+                                     or f.count(delimiter) >= max(1, common - 1))    # it swallowed a whole record
+                      for r in rows for f in r)
+    except csv.Error:
+        rows, runaway = [], True
+    if not runaway:
+        return rows
+    out = []
+    for line in lines:
+        r = next(csv.reader([line], delimiter=delimiter, quotechar='"'), [])
+        if len(r) != common:                     # the quote is part of the value: split on the delimiter only
+            plain = [f.strip() for f in line.split(delimiter)]
+            plain = [f[1:-1] if len(f) > 1 and f[0] == f[-1] == '"' else f for f in plain]
+            if abs(len(plain) - common) < abs(len(r) - common):
+                r = plain
+        out.append(r)
+    return out
+
+
 def read_text_table(content: bytes) -> pd.DataFrame:
     """A delimited text file: tab, |, ; or , found from the lines themselves. SAP list exports (| around every
     line, ------ rules, title lines above the header) are understood. Every value stays text; padding is removed."""
@@ -200,7 +227,7 @@ def read_text_table(content: bytes) -> pd.DataFrame:
         return pd.DataFrame({lines[0].strip(): [line.strip() for line in lines[1:]]})
     widths = _widths(sample, delimiter)
     common = max(set(widths), key=widths.count)
-    rows = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter, quotechar='"'))
+    rows = _records(lines, delimiter, common)
     start = next((i for i, r in enumerate(rows) if len(r) == common), 0)   # title lines above the header are skipped
     rows = rows[start:]
     framed = delimiter == "|" and all(r and not r[0].strip() and not r[-1].strip() for r in rows[:20] if len(r) > 1)

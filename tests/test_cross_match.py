@@ -63,6 +63,23 @@ class ReadTextTests(unittest.TestCase):
         self.assertEqual(df["NAME"].tolist(), ["Smith, John & Co", "Jane Ltd", "A, B, C"])
         self.assertEqual(df["ADDRESS"].iloc[0], "12 Main St, Suite 4\nSpringfield")
 
+    def test_stray_quote_does_not_swallow_the_file(self):
+        long = "x" * 200_000                                             # longer than csv's default field limit
+        text = ("KUNNR\tNAME1\tORT01\n"
+                "1\t\"Smith, John\"\tBerlin\n"
+                "2\t\"24 PIPES LTD\tMumbai\n"                            # opens a quote it never closes
+                "3\tSteel 12\" Tubes\tPune\n"
+                + "".join(f"{k}\tName {k}\tCity {k}\n" for k in range(4, 60))
+                + f"60\t{long}\tDelhi\n")
+        df = cm.read_text_table(text.encode())
+        self.assertEqual(list(df.columns), ["KUNNR", "NAME1", "ORT01"])
+        self.assertEqual(len(df), 60)
+        self.assertEqual(df["NAME1"].tolist()[:3], ["Smith, John", "\"24 PIPES LTD", "Steel 12\" Tubes"])
+        self.assertEqual(df["ORT01"].tolist()[:3], ["Berlin", "Mumbai", "Pune"])
+        self.assertEqual(len(df["NAME1"].iloc[-1]), 200_000)
+        quoted = ("ID,TEXT\n1,\"two\nlines\"\n2,plain\n").encode()       # a real quoted line break still works
+        self.assertEqual(cm.read_text_table(quoted)["TEXT"].tolist(), ["two\nlines", "plain"])
+
     def test_header_repeated_on_page_and_duplicate_names(self):
         df = cm.read_text_table(b"A|A|B\n1|2|3\n")
         self.assertEqual(list(df.columns), ["A", "A_2", "B"])
