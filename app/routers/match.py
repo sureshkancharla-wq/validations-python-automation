@@ -53,7 +53,7 @@ async def create_comparison(payload: dict = Body(...)) -> JSONResponse:
 async def get_comparison(cid: str) -> JSONResponse:
     _meta(cid)
     meta = await run_in_threadpool(cross_match.reread_old_files, cid)
-    return _ok(meta, summary=await run_in_threadpool(_summary, cid))
+    return _ok(meta, rules=cross_match.rules_of(meta), summary=await run_in_threadpool(_summary, cid))
 
 
 def _summary(cid: str) -> dict[str, Any] | None:
@@ -130,13 +130,21 @@ async def save_setup(cid: str, payload: dict = Body(...)) -> JSONResponse:
         meta["groups"] = [{"name": str(g.get("name") or "").strip()[:60], "role": "detail" if g.get("role") == "detail" else "record"}
                           for g in payload["groups"] or [] if str(g.get("name") or "").strip()]
     meta["groups"] = cross_match.groups_of(meta)
+    if "rules" in payload:
+        if payload["rules"] is None:
+            meta.pop("rules", None)              # back to the suggested levels
+        else:
+            meta["rules"] = [{"group": str(r.get("group") or "")[:60], "fields": [str(f) for f in r.get("fields") or []][:12],
+                              "effect": r.get("effect") if r.get("effect") in cross_match.EFFECTS
+                              else ("same" if r.get("decides") else "info")}
+                             for r in payload["rules"] or [] if r.get("fields")][:cross_match.MAX_RULES]
     if "settings" in payload:
         s = payload["settings"] or {}
         match = min(100.0, max(1.0, float(s.get("match", meta["settings"]["match"]))))
         review = min(match, max(0.0, float(s.get("review", meta["settings"]["review"]))))
         meta["settings"] = {"match": match, "review": review}
     cross_match.save_meta(meta)
-    return _ok(meta, summary=await run_in_threadpool(_summary, cid))
+    return _ok(meta, rules=cross_match.rules_of(meta), summary=await run_in_threadpool(_summary, cid))
 
 
 def _columns(cid: str) -> dict[str, Any]:
@@ -254,9 +262,19 @@ async def job_state(job: str) -> JSONResponse:
 
 @router.get("/{cid}/results")
 async def results(cid: str, status: str = "", q: str = "", offset: int = Query(0, ge=0),
-                  limit: int = Query(50, ge=1, le=500), sort: str = "", pattern: str = "") -> JSONResponse:
+                  limit: int = Query(50, ge=1, le=500), sort: str = "", pattern: str = "",
+                  rule: int = -1) -> JSONResponse:
     _meta(cid)
-    return _ok(await run_in_threadpool(cross_match.rows_page, cid, status, q, offset, limit, sort, pattern))
+    return _ok(await run_in_threadpool(cross_match.rows_page, cid, status, q, offset, limit, sort, pattern, rule))
+
+
+@router.get("/{cid}/groups/{g}/rows")
+async def group_rows(cid: str, g: int, status: str = "", level: int = -1, q: str = "",
+                     offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500), sort: str = "",
+                     repeated: bool = False) -> JSONResponse:
+    """One group on its own: its outcome, its own best match in the other system and the level reached."""
+    _meta(cid)
+    return _ok(await run_in_threadpool(cross_match.group_rows, cid, g, status, level, q, offset, limit, sort, repeated))
 
 
 @router.post("/{cid}/decision")

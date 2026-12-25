@@ -1,7 +1,10 @@
 """The Excel report of a cross-system match, written to be read by people, not only filtered.
 
-    Overview          what was compared, what was found (with what it means and what to do), how the groups and
-                      fields were compared, which combinations of groups matched, and how to read the sheets
+    Overview          first every group on its own (Name, Address ...): how many records have the same, a similar or no
+                      such value in the other system, by which level of fields (street + postal code + city ...),
+                      and how many repeat within the file; then what to load, the groups together; how the fields
+                      were compared; and how to read the sheets
+    one sheet per group  every record with the group's own best match, the level reached and each field
     one sheet per outcome (Exists, New address, Address elsewhere, Review, New): the record ids first, then one
                       block per group, headed by the group's name: the group's score, then for every field the
                       value in each system and how similar they are
@@ -41,6 +44,8 @@ def build(cid: str) -> bytes:
     res = cm.result(cid)
     if res is None:
         raise ValueError("Run the match first.")
+    run_rules = (meta.get("last_run") or {}).get("rules") or []
+    res["matched_on"] = [cm.rule_label(run_rules[k]) if 0 <= k < len(run_rules) else "" for k in res["rule"].tolist()]
     a, b = cm.dataset(cid, meta, "a"), cm.dataset(cid, meta, "b")
     if len(b) != len(res):
         raise ValueError("The files changed since the last run: run the match again.")
@@ -79,13 +84,69 @@ def build(cid: str) -> bytes:
     ws.write(row, 0, f"{len(b):,} {lb} records compared with {len(a):,} {la} records · run {when}", f.muted)
     row += 2
 
-    ws.write(row, 0, "What we found", f.h2)
+    by_group = cm.group_summary(meta, res)
+    total = max(1, len(res))
+    if by_group:
+        ws.write(row, 0, "Each group on its own", f.h2)
+        row += 1
+        ws.write(row, 0, f"Every group is compared by itself: its own best match in {la}, whatever the other groups say.",
+                 f.muted)
+        row += 2
+        for gs in by_group:
+            band = f.band_cell[gs["index"] % len(_BANDS)]
+            on = ", ".join(f"{fb} = {fa}" for fb, fa in gs["fields"])
+            ws.write(row, 0, gs["name"], band)
+            ws.write(row, 1, "", band)
+            ws.write(row, 2, "", band)
+            ws.write(row, 3, f"compared on {on}", band)
+            ws.write(row, 4, f"→ sheet \"{_group_sheet_name(gs['name'])}\"", band)
+            row += 1
+            for c, h in enumerate(["Outcome", "Records", "Share", "What to do"]):
+                ws.write(row, c, h, f.head)
+            row += 1
+            for st in cm.GROUP_STATUSES:
+                n = gs["counts"][st]
+                lab = gs["labels"][st]
+                ws.write(row, 0, lab["label"], f.gstatus[st])
+                ws.write_number(row, 1, n, f.num)
+                ws.write_number(row, 2, n / total, f.pct)
+                ws.write(row, 3, lab["action"], f.wrap)
+                row += 1
+            if gs["levels"]:
+                row += 1
+                cond = f" The {', '.join(gs['country'])} must be the same: another country is never a duplicate." if gs["country"] else ""
+                ws.write(row, 0, "Duplicate check, level by level (strongest first; each record counted once, at the "
+                                 f"strongest level it reached; a field matches at {hi:g}% or more).{cond}", f.muted)
+                row += 1
+                for c, h in enumerate(["Fields that match", "Records", "Share", "Reading"]):
+                    ws.write(row, c, h, f.head)
+                row += 1
+                for lv in gs["levels"]:
+                    ws.write(row, 0, lv["label"], f.bold)
+                    ws.write_number(row, 1, lv["count"], f.num)
+                    ws.write_number(row, 2, lv["count"] / total, f.pct)
+                    ws.write(row, 3, lv["means"], f.effect[lv["effect"]])
+                    row += 1
+                ws.write(row, 0, "No level reached", f.muted)
+                ws.write_number(row, 1, gs["no_level"], f.num)
+                ws.write_number(row, 2, gs["no_level"] / total, f.pct)
+                row += 1
+            if gs["repeated_in_b"]:
+                ws.write(row, 0, f"{gs['repeated_in_b']:,} {lb} records share their {gs['name'].lower()} with another "
+                                 f"{lb} record: duplicates within {lb} itself.", f.muted)
+                row += 1
+            if gs["shared_a"]:
+                ws.write(row, 0, f"{gs['shared_a']:,} {lb} records found the same {la} record by {gs['name'].lower()} "
+                                 "as another one.", f.muted)
+                row += 1
+            row += 1
+
+    ws.write(row, 0, "What to load — the groups together", f.h2)
     row += 1
     for c, h in enumerate(["Outcome", "Records", "Share", "What it means", "What to do"]):
         ws.write(row, c, h, f.head)
     row += 1
     counts = res["final"].value_counts()
-    total = max(1, len(res))
     for s in _SHEET_ORDER:
         if s not in names:
             continue
@@ -122,7 +183,7 @@ def build(cid: str) -> bytes:
     for gi, g in enumerate(groups):
         band = f.band_cell[gi % len(_BANDS)]
         role = "whether the record exists" if g["role"] == "record" else "whether this detail (e.g. address) exists"
-        for j, k in enumerate(members[g["name"]]):
+        for j, k in enumerate(sorted(members[g["name"]], key=lambda k: cm.field_rank(mapping[k]["b"], mapping[k]["a"]))):
             m = mapping[k]
             ws.write(row, 0, g["name"] if j == 0 else "", band)
             ws.write(row, 1, role if j == 0 else "", f.wrap_small)
@@ -134,33 +195,13 @@ def build(cid: str) -> bytes:
             row += 1
     row += 1
 
-    pattern_counts = res.groupby(["pattern", "final"], sort=False).size().reset_index(name="n")
-    pattern_counts = pattern_counts.sort_values("n", ascending=False, kind="stable")
-    if len(groups) > 1 and len(pattern_counts):
-        ws.write(row, 0, "Combinations of groups", f.h2)
-        row += 1
-        ws.write(row, 0, "How the best match of each record compares, group by group: ✓ same · ~ similar · "
-                         "✗ different · – nothing to compare.", f.muted)
-        row += 1
-        heads = [g["name"] for g in groups] + ["Records", "Outcome"]
-        for c, h in enumerate(heads):
-            ws.write(row, c, h, f.head)
-        row += 1
-        for pattern, final, n in pattern_counts.head(40).itertuples(index=False):
-            marks = dict(part.rsplit(" ", 1) for part in pattern.split(" · ") if " " in part) if pattern else {}
-            for c, g in enumerate(groups):
-                m = marks.get(g["name"], "–")
-                ws.write(row, c, m, f.mark.get(m, f.center))
-            ws.write_number(row, len(groups), int(n), f.num)
-            ws.write(row, len(groups) + 1, names.get(final, {}).get("label", final), f.status[final])
-            row += 1
-        row += 1
-
     ws.write(row, 0, "How to read the other sheets", f.h2)
     row += 1
     for line in [
-        "Every outcome has its own sheet. Each row is one record of " + lb + " with the most similar record of " + la + ".",
-        "The columns are grouped: first the ids and the overall score, then one block per group with the group's score, "
+        "Every group has its own sheet: each record of " + lb + " with the record of " + la + " most like it in this group "
+        "alone, the level reached (which fields match) and the values field by field.",
+        "Then every outcome of the load decision has its own sheet. Each row is one record of " + lb + " with the most similar record of " + la + ".",
+        "In the outcome sheets the columns are grouped: first the ids and the overall score, then one block per group with the group's score, "
         "then, field by field, the value in " + lb + ", the value in " + la + " and how similar they are (%).",
         "Green = the same, orange = similar, red = different. An empty % means one system has no value.",
         "\"Why\" explains the group scores, e.g. \"matched without CITY\" when the other address fields agree and the city "
@@ -171,6 +212,10 @@ def build(cid: str) -> bytes:
         ws.set_row(row, 30)
         ws.write(row, 0, "•  " + line, f.wrap_line)
         row += 1
+
+    # ── One sheet per group ──
+    for gs in by_group:
+        _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo)
 
     # ── One sheet per outcome ──
     for s in _SHEET_ORDER:
@@ -230,6 +275,80 @@ def _sheet_name(status: str, names: dict[str, dict[str, str]]) -> str:
         .replace("[", "(").replace("]", ")").replace(":", "-")
 
 
+def _group_sheet_name(name: str) -> str:
+    return _safe(f"{name} (group)")
+
+
+def _safe(title: str) -> str:
+    for ch, to in (("/", "-"), ("\\", "-"), ("?", ""), ("*", ""), ("[", "("), ("]", ")"), (":", "-")):
+        title = title.replace(ch, to)
+    return title[:31]
+
+
+def _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo) -> None:
+    g = gs["index"]
+    ws = book.add_worksheet(_group_sheet_name(gs["name"]))
+    ws.freeze_panes(2, 1)
+    ws.write(0, 0, f"{gs['name']} on its own — every {lb} record with the {la} record most like it in "
+                   f"{gs['name'].lower()} alone. Sorted: same, similar, not found, no value.", f.sheet_title)
+    ks = sorted((k for k, m in enumerate(mapping) if cm.pair_group(m) == gs["name"]),
+                key=lambda k: cm.field_rank(mapping[k]["b"], mapping[k]["a"]))
+    fixed = [(f"{lb} record", 22), ("Outcome", 24), ("Fields that match", 30), ("Score", 7),
+             (f"Same in other {lb} records", 11), (f"{la} record", 22)]
+    columns = list(fixed)
+    for k in ks:
+        m = mapping[k]
+        columns += [(f"{lb}: {m['b']}", 24), (f"{la}: {m['a']}", 24), ("%", 6)]
+    for c, (h, w) in enumerate(columns):
+        ws.write(1, c, h, f.head)
+        ws.set_column(c, c, w)
+    st, lvl = res[f"g{g}_st"].to_numpy(), res[f"g{g}_lvl"].to_numpy()
+    best, dup, ga = res[f"g{g}_best"].to_numpy(), res[f"g{g}_dup"].to_numpy(), res[f"g{g}_a"].to_numpy()
+    rules = (meta.get("last_run") or {}).get("rules") or []
+    rank = {s: j for j, s in enumerate(cm.GROUP_STATUSES)}
+    rows = sorted(range(len(res)), key=lambda j: (rank.get(st[j], 9), lvl[j] if lvl[j] >= 0 else 99,
+                                                  -(best[j] if best[j] == best[j] else -1)))
+    pair = res[["b_row"]].copy()
+    pair["a_row"] = ga
+    sims = cm.field_similarities(meta, a, b, pair)
+    has = ga >= 0
+    a_id = np.array([""] * len(res), dtype=object)
+    a_id[has] = cm._id_text(a, meta["sides"]["a"]["id_cols"], ga[has])
+    a_vals = {k: cm._as_text(a[mapping[k]["a"]]) if mapping[k]["a"] in a.columns else None for k in ks}
+    b_vals = {k: cm._as_text(b[mapping[k]["b"]]) if mapping[k]["b"] in b.columns else None for k in ks}
+    b_rows = res["b_row"].to_numpy()
+    labels = gs["labels"]
+    r = 2
+    for j in rows:
+        ws.write_string(r, 0, str(b_id[j]))
+        ws.write_string(r, 1, labels[st[j]]["label"], f.gstatus[st[j]])
+        if 0 <= lvl[j] < len(rules):
+            ws.write_string(r, 2, cm.rule_label(rules[lvl[j]]))
+        if best[j] == best[j] and st[j] != "no_data":
+            ws.write_number(r, 3, float(best[j]), f.score)
+        if dup[j]:
+            ws.write_number(r, 4, int(dup[j]), f.num)
+        if st[j] != "no_data":
+            ws.write_string(r, 5, str(a_id[j]))
+        c = len(fixed)
+        ar, br = int(ga[j]), int(b_rows[j])
+        for k in ks:
+            if b_vals[k] is not None and b_vals[k][br]:
+                ws.write_string(r, c, _text(b_vals[k][br]))
+            if a_vals[k] is not None and ar >= 0 and st[j] != "no_data" and a_vals[k][ar]:
+                ws.write_string(r, c + 1, _text(a_vals[k][ar]))
+            v = sims[k][j]
+            if v == v:
+                ws.write_number(r, c + 2, float(v), f.pct_cell)
+            c += 3
+        r += 1
+    if rows:
+        ws.autofilter(1, 0, r - 1, len(columns) - 1)
+        _traffic(ws, f, 2, 3, r - 1, hi, lo)
+        for c in range(len(fixed) + 2, len(columns), 3):
+            _traffic(ws, f, 2, c, r - 1, hi, lo)
+
+
 def _outcome_sheet(book, f, title, name, res, rows, groups, members, mapping, sims, a, b, a_id, b_id,
                    la, lb, hi, lo) -> None:
     ws = book.add_worksheet(title)
@@ -237,8 +356,8 @@ def _outcome_sheet(book, f, title, name, res, rows, groups, members, mapping, si
     ws.write(0, 0, f"{name['label']} — {len(rows):,} records. {name['means']} {name['action']}", f.sheet_title)
 
     # header: row 1 = blocks (merged), row 2 = columns
-    fixed = [f"{lb} record", f"{la} record", "Score", "Groups", "Why"]
-    widths = [22, 22, 8, 30, 46]
+    fixed = [f"{lb} record", f"{la} record", "Score", "Matched on", "Groups", "Why"]
+    widths = [22, 22, 8, 28, 30, 46]
     if (res["decision"] != "").any():
         fixed.append("Decision")
         widths.append(10)
@@ -251,7 +370,7 @@ def _outcome_sheet(book, f, title, name, res, rows, groups, members, mapping, si
         layout.append((gi, "score", None))
         columns.append((f"{g['name']} score", 9))
         col += 1
-        for k in members[g["name"]]:
+        for k in sorted(members[g["name"]], key=lambda k: cm.field_rank(mapping[k]["b"], mapping[k]["a"])):
             m = mapping[k]
             for kind, head, w in (("b", f"{lb}: {m['b']}", 24), ("a", f"{la}: {m['a']}", 24), ("sim", "%", 6)):
                 layout.append((gi, kind, k))
@@ -274,6 +393,7 @@ def _outcome_sheet(book, f, title, name, res, rows, groups, members, mapping, si
     b_vals = {k: (cm._as_text(b[m["b"]]) if m["b"] in b.columns else None) for k, m in enumerate(mapping)}
     scores, patterns, reasons = res["score"].to_numpy(), res["pattern"].to_numpy(), res["reason"].to_numpy()
     decisions = res["decision"].to_numpy()
+    rule_names = res["matched_on"].to_numpy()
     a_rows, b_rows = res["a_row"].to_numpy(), res["b_row"].to_numpy()
     gcols = [res[f"g{gi}"].to_numpy() if f"g{gi}" in res.columns else np.full(len(res), np.nan) for gi in range(len(groups))]
     r = 3
@@ -281,10 +401,12 @@ def _outcome_sheet(book, f, title, name, res, rows, groups, members, mapping, si
         ws.write_string(r, 0, str(b_id[j]))
         ws.write_string(r, 1, str(a_id[j]))
         ws.write_number(r, 2, float(scores[j]), f.score)
-        ws.write_string(r, 3, str(patterns[j]))
-        ws.write_string(r, 4, str(reasons[j]), f.small)
-        if len(fixed) == 6 and decisions[j]:
-            ws.write_string(r, 5, {"same": "same", "different": "different", "new_detail": "new detail"}.get(decisions[j], decisions[j]))
+        if rule_names[j]:
+            ws.write_string(r, 3, rule_names[j])
+        ws.write_string(r, 4, str(patterns[j]))
+        ws.write_string(r, 5, str(reasons[j]), f.small)
+        if len(fixed) == 7 and decisions[j]:
+            ws.write_string(r, 6, {"same": "same", "different": "different", "new_detail": "new detail"}.get(decisions[j], decisions[j]))
         c = len(fixed)
         ar, br = int(a_rows[j]), int(b_rows[j])
         for gi, kind, k in layout:
@@ -352,9 +474,15 @@ class _Formats:
         }
         self.status = {s: add({**base, "bold": True, "bg_color": c, "text_wrap": True}) for s, c in _STATUS_COLORS.items()}
         self.status_num = {s: add({**base, "bg_color": c, "num_format": "#,##0"}) for s, c in _STATUS_COLORS.items()}
+        self.pct = add({**base, "num_format": "0.0%"})
         self.status_pct = {s: add({**base, "bg_color": c, "num_format": "0.0%"}) for s, c in _STATUS_COLORS.items()}
         self.band_head = [add({**base, "bold": True, "bg_color": c, "align": "center", "valign": "vcenter", "border": 1,
                                "border_color": "#FFFFFF"}) for c in _BANDS] + \
                          [add({**base, "bold": True, "bg_color": "#EEF2F6", "align": "center", "border": 1,
                                "border_color": "#FFFFFF"})]
         self.band_cell = [add({**base, "bold": True, "bg_color": c}) for c in _BANDS]
+        gcol = {"found": "#E6F4EC", "similar": "#FDF1E5", "not_found": "#E8F1FB", "no_data": "#F2F4F7"}
+        self.gstatus = {s: add({**base, "bold": True, "bg_color": c}) for s, c in gcol.items()}
+        self.effect = {"same": add({**base, "font_color": "#107E3E", "bold": True}),
+                       "check": add({**base, "font_color": "#B35600", "bold": True}),
+                       "info": add({**base, "font_color": "#556B82"})}
