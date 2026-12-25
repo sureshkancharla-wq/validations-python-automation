@@ -238,7 +238,13 @@ class MatchTests(unittest.TestCase):
         self.assertIn("Same address in ECC", overview)
         self.assertIn("Same Tax & IDs in ECC", overview)
         self.assertIn("Matched on", heads)
-        self.assertEqual(book.sheetnames[1:4], ["Name (group)", "Tax & IDs (group)", "Address (group)"])
+        self.assertEqual(book.sheetnames[1:5], ["Matching flow", "Name (group)", "Tax & IDs (group)", "Address (group)"])
+        self.assertIn("Matching flow", overview)
+        self.assertIn("2. Name + Address", overview)
+        flow = book["Matching flow"]
+        self.assertEqual([c.value for c in flow[3]][:5], ["IFS record", "Outcome", "Step", "Score", "ECC record"])
+        first = [c.value for c in flow[4]]
+        self.assertEqual((first[0], first[1], first[2]), ("C2", "Found in ECC", "1. Tax & IDs"))
         ws = book["Address (group)"]
         heads = [c.value for c in ws[2]]
         self.assertEqual(heads[:3], ["IFS record", "Outcome", "Fields that match"])
@@ -319,6 +325,33 @@ class MatchTests(unittest.TestCase):
         n = [x["name"] for x in summary["by_group"]].index("Name")
         self.assertEqual({r["b_id"] for r in cm.group_rows(self.cid, n, status="found")["rows"]}, {"C1", "C2", "C3"})
         self.assertEqual([r["b_id"] for r in cm.group_rows(self.cid, n, status="similar")["rows"]], ["C8"])   # "Traders" missing
+
+    def test_matching_flow(self):
+        self._with_nameless_row()
+        self.assertEqual(cm.flow_of(cm.get(self.cid)),
+                         [{"groups": ["Tax & IDs"]}, {"groups": ["Name", "Address"]}, {"groups": ["Name"]}, {"groups": ["Address"]}])
+        summary = cm.run(self.cid, lambda done, message: None)
+        flow = summary["flow"]
+        self.assertEqual([(s["label"], s["same"], s["open_after"]) for s in flow["steps"]],
+                         [("Tax & IDs", 1, 6), ("Name + Address", 1, 5), ("Name", 1, 4), ("Address", 2, 2)])
+        self.assertEqual(flow["counts"], {"same": 5, "check": 0, "none": 2, "empty": 0})
+        rows = {r["b_id"]: r for r in cm.flow_rows(self.cid)["rows"]}
+        self.assertEqual((rows["C2"]["step_label"], rows["C2"]["a_id"]), ("Tax & IDs", "0000000003"))
+        self.assertEqual((rows["C1"]["step_label"], [g["name"] for g in rows["C1"]["groups"]]), ("Name + Address", ["Name", "Address"]))
+        self.assertEqual(rows["C3"]["step_label"], "Name")              # Blue Ocean, new address: found by name
+        self.assertEqual((rows["C6"]["step_label"], rows["C6"]["a_id"]), ("Address", "0000000004"))
+        self.assertEqual((rows["C7"]["step_label"], rows["C7"]["a_id"]), ("Address", "0000000002"))
+        self.assertEqual(rows["C4"]["status"], "none")
+        self.assertEqual(cm.flow_rows(self.cid, step=3, status="same")["total"], 2)
+
+        meta = cm.get(self.cid)                                          # only name and address on the same record
+        meta["flow"] = [{"groups": ["Name", "Address"]}, {"groups": ["Nope"]}]
+        cm.save_meta(meta)
+        self.assertEqual(cm.flow_of(meta), [{"groups": ["Name", "Address"]}])
+        self.assertTrue(cm.summary(self.cid)["stale"])
+        summary = cm.run(self.cid, lambda done, message: None)
+        self.assertEqual(summary["flow"]["counts"]["same"], 2)          # C1 and C2 have both on one record
+        self.assertEqual(summary["flow"]["counts"]["empty"], 1)         # C7 has no name
 
     def test_repeated_within_the_file_to_load(self):
         meta = cm.get(self.cid)
@@ -408,6 +441,8 @@ class ApiTests(unittest.TestCase):
         g = next(x for x in summary["by_group"] if x["name"] == "Address")
         rows_g = c.get(f"/match/{cid}/groups/{g['index']}/rows", params={"status": "found"}).json()["data"]
         self.assertEqual(rows_g["total"], g["counts"]["found"])
+        rows_f = c.get(f"/match/{cid}/flow/rows", params={"status": "same"}).json()["data"]
+        self.assertEqual(rows_f["total"], summary["flow"]["counts"]["same"])
         pattern = rows["rows"][0]["pattern"]
         only = c.get(f"/match/{cid}/results", params={"pattern": pattern}).json()["data"]
         self.assertTrue(all(r["pattern"] == pattern for r in only["rows"]))
@@ -441,6 +476,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(c.get(f"/match/{cid}").json()["rules"], body["rules"])
         body = c.put(f"/match/{cid}/setup", json={"mapping": mapping, "rules": None}).json()
         self.assertEqual(len(body["rules"]), 4)                          # back to the suggested ones
+        self.assertEqual(body["flow"], [{"groups": ["Address"]}])
+        mapping.append({"a": "NAME1", "b": "CUSTOMER_NAME", "method": "name", "group": "Name", "weight": 5})
+        body = c.put(f"/match/{cid}/setup", json={"mapping": mapping, "groups": [{"name": "Name", "role": "record"},
+                                                                                {"name": "Address", "role": "detail"}],
+                                                  "flow": [{"groups": ["Address", "Name"]}, {"groups": ["Name"]}]}).json()
+        self.assertEqual(body["flow"], [{"groups": ["Address", "Name"]}, {"groups": ["Name"]}])
+        body = c.put(f"/match/{cid}/setup", json={"flow": None}).json()
+        self.assertEqual(body["flow"], [{"groups": ["Name", "Address"]}, {"groups": ["Name"]}, {"groups": ["Address"]}])
 
     def test_unknown_comparison(self):
         self.assertEqual(self.client.get("/match/abcdefabcdef").status_code, 404)

@@ -1,9 +1,11 @@
 """The Excel report of a cross-system match, written to be read by people, not only filtered.
 
-    Overview          first every group on its own (Name, Address ...): how many records have the same, a similar or no
+    Overview          first the matching flow: the steps in their order and how many records each settled; then
+                      every group on its own (Name, Address ...): how many records have the same, a similar or no
                       such value in the other system, by which level of fields (street + postal code + city ...),
                       and how many repeat within the file; then what to load, the groups together; how the fields
                       were compared; and how to read the sheets
+    Matching flow     every record with the step that settled it, the record found and the fields of that step
     one sheet per group  every record with the group's own best match, the level reached and each field
     one sheet per outcome (Exists, New address, Address elsewhere, Review, New): the record ids first, then one
                       block per group, headed by the group's name: the group's score, then for every field the
@@ -86,6 +88,36 @@ def build(cid: str) -> bytes:
 
     by_group = cm.group_summary(meta, res)
     total = max(1, len(res))
+    flow = cm.flow_summary(meta, res)
+    if flow:
+        ws.write(row, 0, "Matching flow", f.h2)
+        row += 1
+        ws.write(row, 0, f"The steps run in this order. A step finds a record of {la} only when every group of the step "
+                         f"matches that same record. A {lb} record settled in a step is not looked at again; "
+                         "the others go on to the next step.", f.muted)
+        row += 1
+        for c, h in enumerate(["Step", "Open before", "Found", "Similar — check", "Open after"]):
+            ws.write(row, c, h, f.head)
+        row += 1
+        for st in flow["steps"]:
+            ws.write(row, 0, f"{st['k'] + 1}. {st['label']}", f.bold)
+            ws.write_number(row, 1, st["open_before"], f.num)
+            ws.write_number(row, 2, st["same"], f.fstatus["same"])
+            ws.write_number(row, 3, st["check"], f.fstatus["check"])
+            ws.write_number(row, 4, st["open_after"], f.num)
+            row += 1
+        for c, h in enumerate(["Outcome", "Records", "Share", "What to do"]):
+            ws.write(row + 1, c, h, f.head)
+        row += 2
+        for x in cm.FLOW_STATUSES:
+            n = flow["counts"][x]
+            ws.write(row, 0, flow["labels"][x]["label"], f.fstatus_text[x])
+            ws.write_number(row, 1, n, f.num)
+            ws.write_number(row, 2, n / total, f.pct)
+            ws.write(row, 3, flow["labels"][x]["action"], f.wrap)
+            row += 1
+        ws.write(row, 0, "→ sheet \"Matching flow\"", f.muted)
+        row += 2
     if by_group:
         ws.write(row, 0, "Each group on its own", f.h2)
         row += 1
@@ -213,6 +245,10 @@ def build(cid: str) -> bytes:
         ws.write(row, 0, "•  " + line, f.wrap_line)
         row += 1
 
+    # ── Matching flow ──
+    if flow:
+        _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo)
+
     # ── One sheet per group ──
     for gs in by_group:
         _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo)
@@ -273,6 +309,89 @@ def _sheet_name(status: str, names: dict[str, dict[str, str]]) -> str:
     n = _SHEET_ORDER.index(status) + 1
     return f"{n} {names[status]['short']}"[:31].replace("/", "-").replace("\\", "-").replace("?", "").replace("*", "") \
         .replace("[", "(").replace("]", ")").replace(":", "-")
+
+
+def _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo) -> None:
+    ws = book.add_worksheet("Matching flow")
+    ws.freeze_panes(3, 1)
+    ws.write(0, 0, f"Matching flow — every {lb} record with the step that settled it and the {la} record found. "
+                   "Sorted by step; records no step found come last.", f.sheet_title)
+    groups = (meta.get("last_run") or {}).get("groups") or []
+    fixed = [(f"{lb} record", 22), ("Outcome", 24), ("Step", 26), ("Score", 7), (f"{la} record", 22)]
+    columns, layout, blocks = list(fixed), [], []
+    for gi, g in enumerate(groups):
+        start = len(columns)
+        columns.append((f"{g['name']} score", 9))
+        layout.append((gi, None))
+        ks = sorted((k for k, m in enumerate(mapping) if cm.pair_group(m) == g["name"]),
+                    key=lambda k: cm.field_rank(mapping[k]["b"], mapping[k]["a"]))
+        for k in ks:
+            columns += [(f"{lb}: {mapping[k]['b']}", 24), (f"{la}: {mapping[k]['a']}", 24), ("%", 6)]
+            layout.append((gi, k))
+        blocks.append((start, len(columns) - 1, g["name"], f.band_head[gi % len(_BANDS)]))
+    ws.merge_range(1, 0, 1, len(fixed) - 1, "Record", f.band_head[-1])
+    for first, last, label, band in blocks:
+        if last > first:
+            ws.merge_range(1, first, 1, last, label, band)
+        else:
+            ws.write(1, first, label, band)
+    for c, (h, w) in enumerate(columns):
+        ws.write(2, c, h, f.head)
+        ws.set_column(c, c, w)
+    st, step, fa = res["f_st"].to_numpy(), res["f_step"].to_numpy(), res["f_a"].to_numpy()
+    score = res["f_score"].to_numpy()
+    order = {x: j for j, x in enumerate(cm.FLOW_STATUSES)}
+    rows = sorted(range(len(res)), key=lambda j: (step[j] if step[j] >= 0 else 99, order.get(st[j], 9)))
+    pair = res[["b_row"]].copy()
+    pair["a_row"] = fa
+    sims = cm.field_similarities(meta, a, b, pair)
+    has = fa >= 0
+    a_id = np.array([""] * len(res), dtype=object)
+    a_id[has] = cm._id_text(a, meta["sides"]["a"]["id_cols"], fa[has])
+    used = {k for _g, k in layout if k is not None}
+    a_vals = {k: cm._as_text(a[mapping[k]["a"]]) if mapping[k]["a"] in a.columns else None for k in used}
+    b_vals = {k: cm._as_text(b[mapping[k]["b"]]) if mapping[k]["b"] in b.columns else None for k in used}
+    gsc = [res[f"f_g{gi}"].to_numpy() if f"f_g{gi}" in res.columns else np.full(len(res), np.nan) for gi in range(len(groups))]
+    b_rows = res["b_row"].to_numpy()
+    labels, steps = flow["labels"], flow["steps"]
+    r = 3
+    for j in rows:
+        k = int(step[j])
+        in_step = set(steps[k]["groups"]) if 0 <= k < len(steps) else set()
+        ws.write_string(r, 0, str(b_id[j]))
+        ws.write_string(r, 1, labels[st[j]]["label"], f.fstatus_text[st[j]])
+        if in_step:
+            ws.write_string(r, 2, f"{k + 1}. {steps[k]['label']}")
+        if score[j] == score[j]:
+            ws.write_number(r, 3, float(score[j]), f.score)
+        if fa[j] >= 0:
+            ws.write_string(r, 4, str(a_id[j]))
+        ar, br = int(fa[j]), int(b_rows[j])
+        c = len(fixed)
+        for gi, k2 in layout:
+            mine = groups[gi]["name"] in in_step
+            if k2 is None:
+                v = gsc[gi][j]
+                if mine and v == v:
+                    ws.write_number(r, c, float(v), f.score)
+                c += 1
+                continue
+            if b_vals[k2] is not None and b_vals[k2][br]:
+                ws.write_string(r, c, _text(b_vals[k2][br]))
+            if mine and ar >= 0 and a_vals[k2] is not None and a_vals[k2][ar]:
+                ws.write_string(r, c + 1, _text(a_vals[k2][ar]))
+            v = sims[k2][j]
+            if mine and v == v:
+                ws.write_number(r, c + 2, float(v), f.pct_cell)
+            c += 3
+        r += 1
+    if rows:
+        ws.autofilter(2, 0, r - 1, len(columns) - 1)
+        _traffic(ws, f, 3, 3, r - 1, hi, lo)
+        c = len(fixed)
+        for gi, k2 in layout:
+            _traffic(ws, f, 3, c if k2 is None else c + 2, r - 1, hi, lo)
+            c += 1 if k2 is None else 3
 
 
 def _group_sheet_name(name: str) -> str:
@@ -481,6 +600,9 @@ class _Formats:
                          [add({**base, "bold": True, "bg_color": "#EEF2F6", "align": "center", "border": 1,
                                "border_color": "#FFFFFF"})]
         self.band_cell = [add({**base, "bold": True, "bg_color": c}) for c in _BANDS]
+        fcol = {"same": "#E6F4EC", "check": "#FDF1E5", "none": "#E8F1FB", "empty": "#F2F4F7"}
+        self.fstatus = {x: add({**base, "bg_color": c, "num_format": "#,##0"}) for x, c in fcol.items()}
+        self.fstatus_text = {x: add({**base, "bold": True, "bg_color": c}) for x, c in fcol.items()}
         gcol = {"found": "#E6F4EC", "similar": "#FDF1E5", "not_found": "#E8F1FB", "no_data": "#F2F4F7"}
         self.gstatus = {s: add({**base, "bold": True, "bg_color": c}) for s, c in gcol.items()}
         self.effect = {"same": add({**base, "font_color": "#107E3E", "bold": True}),
