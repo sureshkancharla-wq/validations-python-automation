@@ -2,6 +2,8 @@
 
 Everything else is written back unchanged, so the result can be profiled and checked like the original. Values count as
 "only zeros" in the same way as in the field count summary: 0, 000, 0.0, 0,00, -0, .0 (text or number).
+Zeros are blanked only in columns that hold nothing else: where a column has other values too (quantities 0, 5, 12),
+0 is a real value and stays.
 """
 
 from __future__ import annotations
@@ -63,7 +65,8 @@ def normalize_frames(
 ) -> tuple[dict[str, pd.DataFrame], list[dict[str, Any]]]:
     """Normalized copies of the sheets and, per sheet, what was changed.
 
-    `keep_zero_columns` names columns (any case or punctuation) whose zeros are real values and stay.
+    `keep_zero_columns` names columns (any case or punctuation) whose zeros are real values and stay. Zeros also stay
+    in every column that has other values besides zeros and blanks.
     The input frames are not changed; unchanged columns are shared, not copied.
     """
     keep = {norm(c) for c in keep_zero_columns}
@@ -73,15 +76,24 @@ def normalize_frames(
         new = df.copy(deep=False)
         columns: list[dict[str, Any]] = []
         for i, column in enumerate(df.columns):
-            empty, zero = _flags(df.iloc[:, i])
-            if not zeros or norm(column) in keep:
+            values = df.iloc[:, i]
+            empty, zero = _flags(values)
+            reason = ""
+            if zero.any():
+                if norm(column) in keep:
+                    reason = "listed"
+                elif (values.notna().to_numpy() & ~empty & ~zero).any():
+                    reason = "other_values"          # 0 next to other values is a real value (a quantity, a count)
+            kept = int(zero.sum()) if reason or not zeros else 0
+            if reason or not zeros:
                 zero = np.zeros(len(df), bool)
             if empty.any() or zero.any():
-                cleaned = df.iloc[:, i].astype(object).copy()
+                cleaned = values.astype(object).copy()
                 cleaned[empty | zero] = None
                 new.isetitem(i, cleaned)
             columns.append({"column": str(column), "empty": int(empty.sum()), "zero": int(zero.sum()),
-                            "zeros_kept": norm(column) in keep})
+                            "zeros_kept": norm(column) in keep or reason == "other_values",
+                            "zeros_reason": reason, "zero_kept": kept})
         rows_before = len(new)
         if drop_empty_rows:
             new = new.dropna(how="all")

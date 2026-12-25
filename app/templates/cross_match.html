@@ -193,6 +193,17 @@
     #picker .opt .m { color: var(--text-muted); font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #picker .opt.cur .n::after { content: ' ✓'; color: var(--success); }
     #picker mark { background: #fff3b0; padding: 0; }
+    .tabs { display: flex; gap: .3rem; border-bottom: 2px solid var(--border-light); margin-bottom: .8rem; flex-wrap: wrap; }
+    .tabs button { border: 0; background: none; padding: .45rem .9rem; font: inherit; font-weight: 600; color: var(--text-muted); cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -2px; }
+    .tabs button.on { color: var(--sap-blue); border-bottom-color: var(--sap-blue); }
+    .tabs button .muted { font-weight: 400; font-size: .75rem; }
+    .st.found { background: var(--success-pale); color: var(--success); } .st.similar { background: var(--warning-pale); color: var(--warning); }
+    .st.not_found { background: var(--sap-blue-pale); color: var(--sap-blue); } .st.no_data { background: #eef2f6; color: var(--text-muted); }
+    .stat.found b { color: var(--success); } .stat.similar b { color: var(--warning); } .stat.not_found b { color: var(--sap-blue); } .stat.no_data b { color: var(--text-muted); }
+    .eff-same { color: var(--success); font-weight: 700; } .eff-check { color: var(--warning); font-weight: 700; } .eff-info { color: var(--text-muted); }
+    .gintro { margin: 0 0 .6rem; line-height: 1.6; }
+    td.fv .vb { display: block; } td.fv .va { display: block; color: var(--text-muted); font-size: .78rem; }
+    .rgroup { border: 1px solid var(--border-light); border-radius: var(--radius); padding: .5rem .7rem; margin-bottom: .5rem; }
   </style>
 </head>
 <body>
@@ -263,6 +274,11 @@
         </table>
       </div>
       <div class="muted" id="map-empty" style="padding:.5rem 0"></div>
+      <div id="rules-box" class="hide" style="margin-top:.6rem">
+        <div class="sub" style="margin-bottom:.3rem">Duplicate check levels <span style="text-transform:none;font-weight:400">— per group, strongest first: which fields must all match (each at the “same record” score or more). A different country is never a duplicate.</span></div>
+        <div id="rules-groups"></div>
+        <div class="actions" style="margin-top:.3rem"><button class="btn btn-ghost btn-sm" onclick="resetRules()" title="Use the levels suggested from the field kinds again">Reset to suggested levels</button></div>
+      </div>
       <details style="margin-top:.6rem"><summary class="muted" style="cursor:pointer">How fields are compared</summary>
         <div class="muted" style="padding:.4rem 0 0 1rem;line-height:1.7">
           <b>name</b>: word by word in any order; legal forms (GmbH, Ltd, Pvt, Inc…) and punctuation ignored; small typos allowed; rare words count most.<br>
@@ -312,8 +328,25 @@
       </span>
     </div>
     <div class="card-body">
+      <div class="tabs" id="res-tabs" role="tablist"></div>
+      <div id="group-view" class="hide">
+        <p class="gintro" id="g-intro"></p>
+        <div class="stats" id="g-stats"></div>
+        <details id="g-levels-box" style="margin-bottom:.8rem" open><summary class="sub" style="cursor:pointer;margin-bottom:.35rem">Duplicate check, level by level <span style="text-transform:none;font-weight:400">— each record counted once, at the strongest level it reached (click to show those rows)</span></summary>
+          <div class="tbl-wrap" style="max-height:300px"><table class="combos"><thead><tr><th>Fields that match</th><th class="num">Records</th><th class="num">Share</th><th>Reading</th></tr></thead><tbody id="g-levels"></tbody></table></div></details>
+        <div class="filters">
+          <input type="search" id="g-q" placeholder="Search (id, name, address…)" oninput="debounce(loadGroupRows, 350)()" style="width:20rem" aria-label="Search the group" />
+          <select id="g-sort" onchange="M.g.offset=0;loadGroupRows()" aria-label="Sort"><option value="">File order</option><option value="-score">Lowest score first</option><option value="score">Highest score first</option></select>
+          <span class="muted" id="g-filter"></span>
+        </div>
+        <div class="tbl-wrap"><table class="res"><thead id="g-head"></thead><tbody id="g-body"></tbody></table></div>
+        <div class="pager"><span class="muted" id="g-pager"></span>
+          <button class="btn btn-secondary btn-sm" onclick="gPage(-1)">‹ Prev</button><button class="btn btn-secondary btn-sm" onclick="gPage(1)">Next ›</button></div>
+      </div>
+      <div id="overall-view">
+      <p class="gintro muted" id="overall-intro"></p>
       <div class="stats" id="stats"></div>
-      <details id="combos-box" style="margin-bottom:.8rem" open><summary class="sub" style="cursor:pointer;margin-bottom:.35rem">Combinations of groups <span style="text-transform:none;font-weight:400">— how the best match compares, group by group (click to show those rows)</span></summary>
+      <details id="combos-box" style="margin-bottom:.8rem"><summary class="sub" style="cursor:pointer;margin-bottom:.35rem">How the groups agree <span style="text-transform:none;font-weight:400">— for the record chosen, which groups are the same (✓), similar (~), different (✗) or empty (–); click to show those rows</span></summary>
         <div class="tbl-wrap" style="max-height:260px"><table class="combos"><thead id="combos-head"></thead><tbody id="combos-body"></tbody></table></div></details>
       <div class="filters">
         <input type="search" id="res-q" placeholder="Search results (id, name, address…)" oninput="debounce(loadRows, 350)()" style="width:20rem" aria-label="Search results" />
@@ -331,6 +364,7 @@
       </div>
       <div class="pager"><span class="muted" id="pager-text"></span>
         <button class="btn btn-secondary btn-sm" onclick="page(-1)">‹ Prev</button><button class="btn btn-secondary btn-sm" onclick="page(1)">Next ›</button></div>
+      </div>
       <div style="margin-top:1rem">
         <div class="sub" style="margin-bottom:.35rem">Stored reports</div>
         <div id="reports" class="muted">—</div>
@@ -356,7 +390,7 @@
 
 <script>
 let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
-const M = { list: [], meta: null, summary: null, cols: null, status: '', pattern: '', offset: 0, limit: 50, open: new Set(), server: null, sel: new Set() };
+const M = { list: [], meta: null, summary: null, cols: null, status: '', pattern: '', rule: -1, rules: [], rulesDirty: false, ruleDraft: {}, view: 0, g: { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }, offset: 0, limit: 50, open: new Set(), server: null, sel: new Set() };
 const METHODS = ['name', 'address', 'text', 'exact', 'code', 'number'];
 const ORDER = ['exists', 'new_detail', 'other_record', 'review', 'new'];
 const labelOf = st => M.summary?.labels?.[st]?.label || st;
@@ -413,10 +447,10 @@ async function openComparison(id) {
   localStorage.setItem('matchComparison', id);
   try {
     const body = await api('/match/' + id);
-    M.meta = body.data; M.summary = body.summary; M.cols = null; M.status = ''; M.offset = 0; M.open.clear();
+    M.meta = body.data; M.summary = body.summary; M.rules = body.rules || []; M.rulesDirty = false; M.ruleDraft = {}; M.view = 0; M.g = { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }; M.cols = null; M.status = ''; M.pattern = ''; M.rule = -1; M.offset = 0; M.open.clear();
     render();
     loadColumns();
-    if (M.summary) { loadRows(); loadReports(); }
+    if (M.summary) { loadRows(); loadGroupRows(); loadReports(); }
     resumeJob();
   } catch (e) { toast(e.message, 'error'); }
 }
@@ -510,9 +544,11 @@ async function saveSetup(columnsChanged = false) {
     groups: m.groups || [],
     settings: { match: Number($('set-match').value) || m.settings.match, review: Number($('set-review').value) || 0 },
   };
+  if (M.rulesDirty) payload.rules = M.rulesDirty === 'reset' ? null : M.rules;
   try {
     const body = await api(`/match/${cid()}/setup`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     M.meta = body.data; M.summary = body.summary;
+    if (body.rules) { M.rules = body.rules; M.rulesDirty = false; renderRules(); }
     $('map-saved').textContent = 'Saved ✓';
     setTimeout(() => $('map-saved').textContent = '', 1500);
     if (columnsChanged) { render(); loadColumns(); } else renderRunState();
@@ -578,6 +614,7 @@ function renderMap() {
   if (loose.length) html += `<tr class="grp"><td colspan="9"><b>Not grouped yet</b> <span class="muted">— saved fields get a group from their kind</span></td></tr>` + loose.map(({ p, k }) => pairRow(p, k)).join('');
   $('map-body').innerHTML = html;
   $('move-to').innerHTML = '<option value="">put in group…</option>' + gs.map(g => `<option>${esc(g.name)}</option>`).join('') + '<option value="__new">+ new group…</option>';
+  renderRules();
   $('map-empty').textContent = !M.cols ? 'Reading columns…' : !M.meta.mapping.length ? 'No fields yet: add Fields to compare above, click ✦ Suggest map, or click a column below.' : (shown.length ? '' : 'No field matches the search.');
   ['a', 'b'].forEach(side => {
     const used = new Set(M.meta.mapping.map(p => p[side]));
@@ -630,6 +667,39 @@ function deleteGroup(gi) {
   if (n && !M.meta.groups.some(g => g.name === 'Other')) M.meta.groups.push({ name: 'Other', role: 'record' });
   renderMap(); saveSoon();
 }
+// ── Match combinations ───────────────────────────────────────
+const EFFECTS = { same: 'Duplicate — the same', check: 'Likely duplicate — check', info: 'Shown only' };
+function groupFieldsB(g) { return [...new Set(M.meta.mapping.filter(p => p.group === g && p.a && p.b && (p.weight > 0 || p.key)).map(p => p.b))]; }
+function renderRules() {
+  const box = $('rules-box'); if (!box || !M.meta) return;
+  const gs = groupsList().filter(g => groupFieldsB(g.name).length >= 2);
+  box.classList.toggle('hide', !gs.length);
+  $('rules-groups').innerHTML = gs.map(g => {
+    const fields = groupFieldsB(g.name), draft = (M.ruleDraft[g.name] || []).filter(f => fields.includes(f));
+    const mine = M.rules.map((r, k) => ({ r, k })).filter(({ r }) => r.group === g.name);
+    return `<div class="rgroup"><b>${esc(g.name)}</b> <span class="muted">— ${mine.length} level${mine.length === 1 ? '' : 's'}</span>
+      <table class="combos" style="margin:.3rem 0"><tbody>${mine.map(({ r, k }) => `<tr>
+        <td>${r.fields.map(esc).join(' <span class="muted">+</span> ')}</td>
+        <td style="width:15rem"><select onchange="setRuleEffect(${k}, this.value)" aria-label="What this level means">${Object.entries(EFFECTS).map(([v, t]) => `<option value="${v}" ${r.effect === v ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
+        <td style="width:2rem"><button class="x" title="Remove level" onclick="removeRule(${k})">×</button></td></tr>`).join('') || '<tr><td class="muted">No level: the group is judged by its score only.</td></tr>'}</tbody></table>
+      <div class="actions" style="gap:.35rem;flex-wrap:wrap"><span class="muted">New level:</span>
+        ${fields.map(f => `<label class="chip" style="cursor:pointer"><input type="checkbox" ${draft.includes(f) ? 'checked' : ''} onchange="draftRule(${jsq(g.name)}, ${jsq(f)}, this.checked)" /> ${esc(f)}</label>`).join('')}
+        <button class="btn btn-secondary btn-sm" onclick="addRule(${jsq(g.name)})" ${draft.length ? '' : 'disabled'}>+ Add level</button></div></div>`;
+  }).join('');
+}
+function draftRule(g, f, on) { const d = M.ruleDraft[g] || []; M.ruleDraft[g] = on ? [...d, f] : d.filter(x => x !== f); renderRules(); }
+function rulesChanged() { M.rulesDirty = true; renderRules(); saveSoon(); }
+function addRule(g) {
+  const want = M.ruleDraft[g] || [];
+  const fields = groupFieldsB(g).filter(f => want.includes(f));
+  if (!fields.length) return;
+  if (M.rules.some(r => r.group === g && [...r.fields].sort().join('|') === [...fields].sort().join('|'))) { toast('That level is already there.', 'error'); return; }
+  if (M.rules.length >= 24) { toast('At most 24 levels.', 'error'); return; }
+  M.rules.push({ group: g, fields, effect: fields.length >= 3 ? 'same' : 'check' }); M.ruleDraft[g] = []; rulesChanged();
+}
+function removeRule(k) { M.rules.splice(k, 1); rulesChanged(); }
+function setRuleEffect(k, v) { M.rules[k].effect = v; rulesChanged(); }
+function resetRules() { M.rulesDirty = 'reset'; M.ruleDraft = {}; saveSetup(); }
 // fields to compare = the fields of each side in the map
 function compareFields(side) { return [...new Set(M.meta.mapping.map(p => p[side]).filter(Boolean))]; }
 async function addCompare(side, names) {
@@ -799,7 +869,7 @@ async function followJob(job, server, resumed = false) {
       if (st.report?.state === 'saving') { followReport(job, forCid); }
       else localStorage.removeItem('matchJob:' + forCid);
       if (!resumed || true) toast('Match finished', 'success');
-      loadRows(); loadReports();
+      loadRows(); loadGroupRows(); loadReports();
       break;
     }
     await new Promise(r => setTimeout(r, 1000));
@@ -836,23 +906,91 @@ function renderResults() {
   const tiles = [['', 'All records', Object.values(c).reduce((a, b) => a + b, 0), '']]
     .concat(ORDER.filter(k => L[k]).map(k => [k, L[k].label, c[k] || 0, L[k].action]))
     .concat(s.shared_a ? [['shared_a', `${labelB()} records sharing one ${labelA()} record (duplicates in ${labelB()}?)`, s.shared_a, '']] : []);
-  $('stats').innerHTML = tiles.map(([k, label, n, action]) => `<div class="stat ${k} ${M.status === k && !M.pattern ? 'on' : ''}" title="${esc(action)}" onclick="M.status='${k}';M.pattern='';M.offset=0;loadRows();renderResults()"><b>${fmt(n)}</b><span>${esc(label)}</span>${action ? `<span style="display:block;font-size:.7rem">${esc(action)}</span>` : ''}</div>`).join('')
+  $('stats').innerHTML = tiles.map(([k, label, n, action]) => `<div class="stat ${k} ${M.status === k && !M.pattern && M.rule === -1 ? 'on' : ''}" title="${esc(action)}" onclick="M.status='${k}';M.pattern='';M.rule=-1;M.offset=0;loadRows();renderResults()"><b>${fmt(n)}</b><span>${esc(label)}</span>${action ? `<span style="display:block;font-size:.7rem">${esc(action)}</span>` : ''}</div>`).join('')
     + (s.decided ? `<div class="stat" style="cursor:default"><b>${fmt(s.decided)}</b><span>decided by you</span></div>` : '');
   const groups = s.groups || [];
   $('combos-box').classList.toggle('hide', groups.length < 2 || !(s.patterns || []).length);
   $('combos-head').innerHTML = `<tr>${groups.map(g => `<th>${esc(g.name)}</th>`).join('')}<th class="num">Records</th><th>Outcome</th></tr>`;
   $('combos-body').innerHTML = (s.patterns || []).slice(0, 15).map(p => {
     const marks = Object.fromEntries(p.pattern.split(' · ').filter(x => x.includes(' ')).map(x => { const i = x.lastIndexOf(' '); return [x.slice(0, i), x.slice(i + 1)]; }));
-    return `<tr class="${M.pattern === p.pattern && M.status === p.final ? 'on' : ''}" onclick="M.pattern=${jsq(p.pattern)};M.status='${p.final}';M.offset=0;loadRows();renderResults()">
+    return `<tr class="${M.pattern === p.pattern && M.status === p.final ? 'on' : ''}" onclick="M.pattern=${jsq(p.pattern)};M.status='${p.final}';M.rule=-1;M.offset=0;loadRows();renderResults()">
       ${groups.map(g => { const m = marks[g.name] || '–'; return `<td class="mk ${{ '✓': 'hi', '~': 'mid', '✗': 'lo' }[m] || 'na'}" style="text-align:center">${m}</td>`; }).join('')}
       <td class="num">${fmt(p.count)}</td><td><span class="st ${p.final}">${esc(labelOf(p.final))}</span></td></tr>`;
   }).join('');
+  $('overall-intro').textContent = `What to load: the groups taken together for each ${labelB()} record — ${(s.groups || []).filter(g => g.role === 'record').map(g => g.name).join(' or ') || 'its fields'} decide whether the record exists${(s.groups || []).some(g => g.role === 'detail') ? ', ' + s.groups.filter(g => g.role === 'detail').map(g => g.name).join(', ') + ' whether its detail does' : ''}. Review decisions are made here.`;
+  renderTabs();
   $('bulk-same').classList.toggle('hide', M.status !== 'review'); $('bulk-diff').classList.toggle('hide', M.status !== 'review');
 }
+// ── Each group on its own ────────────────────────────────────
+function byGroup() { return M.summary?.by_group || []; }
+function lowerName(n) { return /[A-Z]/.test(n.slice(1)) ? n : n.toLowerCase(); }
+function renderTabs() {
+  const bg = byGroup();
+  if (M.view !== 'all' && !bg[M.view]) M.view = bg.length ? 0 : 'all';
+  const all = Object.values(M.summary.counts).reduce((a, b) => a + b, 0) || 1;
+  $('res-tabs').innerHTML = bg.map((g, k) => `<button role="tab" class="${M.view === k ? 'on' : ''}" onclick="setView(${k})">${esc(g.name)} <span class="muted">${Math.round(100 * g.counts.found / all)}% found</span></button>`).join('')
+    + `<button role="tab" class="${M.view === 'all' ? 'on' : ''}" onclick="setView('all')">What to load <span class="muted">groups together</span></button>`;
+  $('group-view').classList.toggle('hide', M.view === 'all');
+  $('overall-view').classList.toggle('hide', M.view !== 'all');
+  if (M.view !== 'all') renderGroup();
+}
+function setView(v) { M.view = v; M.g = { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }; renderTabs(); if (v !== 'all') loadGroupRows(); else loadRows(); }
+function gFilter(status, level, repeated) {
+  const same = M.g.status === status && M.g.level === level && M.g.repeated === repeated;
+  Object.assign(M.g, same ? { status: '', level: -1, repeated: false } : { status, level, repeated }, { offset: 0 });
+  renderGroup(); loadGroupRows();
+}
+function renderGroup() {
+  const g = byGroup()[M.view]; if (!g) return;
+  const all = Object.values(M.summary.counts).reduce((a, b) => a + b, 0) || 1, pct = n => Math.round(100 * n / all) + '%';
+  $('g-intro').innerHTML = `<b>${esc(g.name)}</b> on its own: every ${esc(labelB())} record against the ${esc(labelA())} record most like it in ${esc(lowerName(g.name))} alone, whatever the other groups say.
+    Compared on ${g.fields.map(([b, a]) => `<b>${esc(b)}</b> = ${esc(a)}`).join(' · ')}.${g.country.length ? ` <span class="muted">${g.country.map(esc).join(', ')} must be the same: another country is never a duplicate.</span>` : ''}`;
+  const L = g.labels;
+  $('g-stats').innerHTML = ['found', 'similar', 'not_found', 'no_data'].map(st => `<div class="stat ${st} ${M.g.status === st && M.g.level === -1 && !M.g.repeated ? 'on' : ''}" onclick="gFilter('${st}', -1, false)" title="${esc(L[st].action)}">
+      <b>${fmt(g.counts[st])}</b><span>${esc(L[st].label)} · ${pct(g.counts[st])}</span><span style="display:block;font-size:.7rem">${esc(L[st].action)}</span></div>`).join('')
+    + (g.repeated_in_b ? `<div class="stat ${M.g.repeated ? 'on' : ''}" onclick="gFilter('', -1, true)" title="Records of ${esc(labelB())} with the same values as another ${esc(labelB())} record"><b>${fmt(g.repeated_in_b)}</b><span>repeated within ${esc(labelB())}</span><span style="display:block;font-size:.7rem">Duplicates inside the file to load</span></div>` : '');
+  $('g-levels-box').classList.toggle('hide', !g.levels.length);
+  $('g-levels').innerHTML = g.levels.map(lv => `<tr class="${M.g.level === lv.k ? 'on' : ''}" onclick="gFilter('', ${lv.k}, false)">
+      <td>${lv.fields.map(esc).join(' <span class="muted">+</span> ')}</td><td class="num">${fmt(lv.count)}</td><td class="num">${pct(lv.count)}</td><td class="eff-${lv.effect}">${esc(lv.means)}</td></tr>`).join('')
+    + (g.levels.length ? `<tr class="${M.g.level === -2 ? 'on' : ''}" onclick="gFilter('', -2, false)"><td class="muted">No level reached</td><td class="num">${fmt(g.no_level)}</td><td class="num">${pct(g.no_level)}</td><td class="muted">Not the same ${esc(lowerName(g.name))}</td></tr>` : '');
+  const lvName = M.g.level >= 0 ? (g.levels.find(l => l.k === M.g.level) || {}).label : M.g.level === -2 ? 'no level reached' : '';
+  $('g-filter').textContent = M.g.status ? `Showing: ${L[M.g.status].label}` : lvName ? `Showing: ${lvName}` : M.g.repeated ? `Showing: repeated within ${labelB()}` : '';
+  $('g-head').innerHTML = `<tr><th>${esc(labelB())} record</th><th>Outcome</th>${g.fields.map(([b, a]) => `<th>${esc(b)}<div class="muted" style="font-weight:400;font-size:.7rem">${esc(labelB())} / ${esc(labelA())} ${esc(a)}</div></th>`).join('')}<th class="num">Score</th><th>${esc(labelA())} record</th></tr>`;
+}
+async function loadGroupRows() {
+  const g = byGroup()[M.view]; if (!cid() || !g) return;
+  const q = $('g-q').value.trim();
+  const url = `/match/${cid()}/groups/${g.index}/rows?status=${M.g.status}&level=${M.g.level}&repeated=${M.g.repeated}&q=${encodeURIComponent(q)}&offset=${M.g.offset}&limit=50&sort=${$('g-sort').value}`;
+  const seq = M.gSeq = (M.gSeq || 0) + 1;
+  $('g-pager').textContent = 'Loading…';
+  try {
+    const d = (await api(url)).data;
+    if (seq !== M.gSeq) return;                       // a newer request is on its way
+    M.g.rows = d.rows; M.g.total = d.total;
+    if (d.error) toast(d.error, 'error');
+    renderGroupRows();
+  } catch (e) { toast(e.message, 'error'); }
+}
+function renderGroupRows() {
+  const g = byGroup()[M.view]; if (!g) return;
+  const L = g.labels;
+  $('g-body').innerHTML = (M.g.rows || []).map(r => {
+    const by = Object.fromEntries(r.fields.map(f => [f.b, f]));
+    return `<tr><td><b>${esc(r.b_id)}</b>${r.repeated_in_b ? `<div class="muted" style="font-size:.7rem">same as ${r.repeated_in_b} other ${esc(labelB())} record${r.repeated_in_b === 1 ? '' : 's'}</div>` : ''}</td>
+      <td><span class="st ${r.status}">${esc(L[r.status].label)}</span>${r.level_label ? `<div class="eff-${r.effect}" style="font-size:.72rem;margin-top:.15rem">${esc(r.level_label)}</div>` : ''}</td>
+      ${g.fields.map(([b]) => { const f = by[b] || {}; return `<td class="fv"><span class="vb">${esc(f.vb || '')}</span>${r.status !== 'no_data' ? `<span class="va">${esc(f.va || '')}</span>` : ''}${f.sim != null && r.status !== 'no_data' ? `<span class="gchip ${simClass(f.sim)}">${f.sim}%</span>` : ''}</td>`; }).join('')}
+      <td class="num">${r.score != null && r.status !== 'no_data' ? Math.round(r.score) : ''}</td>
+      <td>${r.a_row >= 0 && r.status !== 'no_data' ? `<b>${esc(r.a_id)}</b>${r.overall_a >= 0 && r.overall_a !== r.a_row ? `<div class="muted" style="font-size:.7rem">another record than in “What to load”</div>` : ''}` : '<span class="muted">—</span>'}</td></tr>`;
+  }).join('') || `<tr><td colspan="${g.fields.length + 4}" class="muted">No rows.</td></tr>`;
+  const end = Math.min(M.g.offset + 50, M.g.total);
+  $('g-pager').textContent = M.g.total ? `${fmt(M.g.offset + 1)}–${fmt(end)} of ${fmt(M.g.total)}` : '';
+}
+function gPage(d) { const n = M.g.offset + d * 50; if (n < 0 || n >= M.g.total) return; M.g.offset = n; loadGroupRows(); }
+
 async function loadRows() {
   if (!cid() || !M.summary) return;
   const q = $('res-q').value.trim();
-  const url = `/match/${cid()}/results?status=${encodeURIComponent(M.status)}&pattern=${encodeURIComponent(M.pattern)}&q=${encodeURIComponent(q)}&offset=${M.offset}&limit=${M.limit}&sort=${$('res-sort').value}`;
+  const url = `/match/${cid()}/results?status=${encodeURIComponent(M.status)}&pattern=${encodeURIComponent(M.pattern)}&rule=${M.rule}&q=${encodeURIComponent(q)}&offset=${M.offset}&limit=${M.limit}&sort=${$('res-sort').value}`;
   try {
     const d = (await api(url)).data;
     M.rows = d.rows; M.total = d.total;
@@ -868,7 +1006,7 @@ function renderRows() {
     const main = `<tr class="main" onclick="toggleRow(${r.b_row})">
       <td><span class="st ${r.final}">${esc(labelOf(r.final))}</span>${r.decision ? '<div class="muted" style="font-size:.7rem">decided by you</div>' : ''}${r.a_hits > 1 ? `<div class="muted" style="font-size:.7rem">${r.a_hits} ${esc(labelB())} records → this ${esc(labelA())} record</div>` : ''}</td>
       <td class="num">${r.score != null ? Math.round(r.score) : ''}</td>
-      <td><div class="gchips">${r.groups.filter(g => g.fields.length).map(g => `<span class="gchip ${simClass(g.score)}" title="${esc(g.note)}">${esc(g.name)} ${g.score == null ? '–' : Math.round(g.score)}</span>`).join('')}</div></td>
+      <td>${r.matched_on ? `<div class="muted" style="font-size:.72rem;margin-bottom:.15rem">same ${esc(r.matched_on)}</div>` : ''}<div class="gchips">${r.groups.filter(g => g.fields.length).map(g => `<span class="gchip ${simClass(g.score)}" title="${esc(g.note)}">${esc(g.name)} ${g.score == null ? '–' : Math.round(g.score)}</span>`).join('')}</div></td>
       <td><b>${esc(r.b_id)}</b><div class="sample">${esc(first.vb || '')}</div></td>
       <td>${r.a_row >= 0 ? `<b>${esc(r.a_id)}</b><div class="sample">${esc(first.va || '')}</div>` : '<span class="muted">—</span>'}</td></tr>`;
     if (!M.open.has(r.b_row)) return main;
@@ -890,7 +1028,7 @@ function renderRows() {
   }).join('');
   $('res-body').innerHTML = show || '<tr><td colspan="5" class="muted">No rows.</td></tr>';
   const end = Math.min(M.offset + M.limit, M.total);
-  $('pager-text').textContent = M.total ? `${fmt(M.offset + 1)}–${fmt(end)} of ${fmt(M.total)}` + (M.pattern ? ` · ${M.pattern}` : '') : '';
+  $('pager-text').textContent = M.total ? `${fmt(M.offset + 1)}–${fmt(end)} of ${fmt(M.total)}` + (M.pattern ? ` · ${M.pattern}` : '') + (M.rule >= 0 && M.summary?.rules?.[M.rule] ? ` · same ${M.summary.rules[M.rule].label}` : M.rule === -2 ? ' · no combination met' : '') : '';
 }
 function toggleRow(br) { M.open.has(br) ? M.open.delete(br) : M.open.add(br); renderRows(); }
 function page(d) { const n = M.offset + d * M.limit; if (n < 0 || n >= M.total) return; M.offset = n; loadRows(); }

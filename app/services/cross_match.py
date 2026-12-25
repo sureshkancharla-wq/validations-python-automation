@@ -463,7 +463,8 @@ def normalize(values: pd.Series, method: str) -> pd.Series:
     """Text of each value as it is compared: case, accents, punctuation and spacing do not matter."""
     texts = _as_text(values)
     if method == "exact":
-        s = pd.Series(texts, dtype=object).str.strip().str.upper()
+        s = pd.Series(texts, dtype=object).str.replace(r"[\u200b\u200c\u200d\ufeff]", "", regex=True)  # zero-width
+        s = s.str.replace(r"\s+", " ", regex=True).str.strip().str.upper()        # any spacing: one space
         return _no_zeros(s).where(s != "", "")
     s = _base(texts)
     if method == "code":
@@ -813,6 +814,100 @@ def mark(score: float | None, hi: float, lo: float) -> str:
     return "✓" if score >= hi else "~" if score >= lo else "✗"
 
 
+MAX_RULES = 24
+EFFECTS = ("same", "check", "info")      # duplicate · likely duplicate, check · shown only
+EFFECT_TEXT = {"same": "Duplicate — the same", "check": "Likely duplicate — check", "info": "Shown only — not enough"}
+
+
+def _pair_kind(m: dict[str, Any]) -> str | None:
+    return _kind(m.get("b") or "") or _kind(m.get("a") or "")
+
+
+def _ladder(pairs: list[dict[str, Any]]) -> list[tuple[list[str], str]]:
+    """Levels of one group, strongest first, the way SAP's duplicate check reads an address: within the same
+    country (a different country is never a duplicate), street and house number with postal code and city are the
+    same address; street with postal code (the city written differently) too; street with city and region when the
+    postal code is missing; street with city alone is likely the same; the street alone is shown only.
+    Groups without address fields: all fields together are the same, all but one likely, the main one alone shown."""
+    by_kind: dict[str, list[str]] = {}
+    for m in pairs:
+        by_kind.setdefault(_pair_kind(m) or "", []).append(m["b"])
+    street = by_kind.get("street", [])[:1] + by_kind.get("house", [])[:1]
+    city, post, region = (by_kind.get(k, [None])[0] for k in ("city", "postcode", "region"))
+    levels: list[tuple[list[str], str]] = []
+    if by_kind.get("street") and (city or post):
+        if city and post:
+            levels.append((street + [city, post], "same"))
+        if post:
+            levels.append((street + [post], "same"))
+        if city and region:
+            levels.append((street + [city, region], "same"))
+        if city:
+            levels.append((street + [city], "check"))
+        levels.append((street, "info"))
+        return levels
+    core = [m["b"] for m in sorted(pairs, key=lambda m: -float(m.get("weight") or 0))
+            if _pair_kind(m) not in ("country", "region")]
+    if len(core) < 2:
+        return []
+    levels.append((core, "same"))
+    if len(core) >= 3:
+        levels += [([f for f in core if f != left], "check") for left in core]
+    levels.append((core[:1], "info"))
+    return levels
+
+
+def default_rules(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """The levels of every group of two or more fields (see _ladder)."""
+    pairs = [m for m in meta.get("mapping") or [] if m.get("a") and m.get("b") and float(m.get("weight") or 0) > 0]
+    out = []
+    for g in groups_of(meta):
+        for fields, effect in _ladder([m for m in pairs if pair_group(m) == g["name"]]):
+            out.append({"group": g["name"], "fields": fields, "effect": effect, "decides": effect == "same"})
+    return out[:MAX_RULES]
+
+
+def rules_of(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """The levels of a comparison: as saved, else the default ones. A level belongs to one group: fields of other
+    groups and fields no longer mapped are dropped."""
+    group_of = {}
+    for m in meta.get("mapping") or []:
+        if m.get("a") and m.get("b"):
+            group_of.setdefault(m["b"], pair_group(m))
+    rules = meta.get("rules") if isinstance(meta.get("rules"), list) else default_rules(meta)
+    out, seen = [], set()
+    for r in rules:
+        fields = [f for f in dict.fromkeys(r.get("fields") or []) if f in group_of]
+        if not fields:
+            continue
+        group = r.get("group") if r.get("group") in group_of.values() else group_of[fields[0]]
+        fields = [f for f in fields if group_of[f] == group]
+        effect = r.get("effect") if r.get("effect") in EFFECTS else ("same" if r.get("decides") else "info")
+        key = (group, tuple(sorted(fields)))
+        if fields and key not in seen:
+            seen.add(key)
+            out.append({"group": group, "fields": fields, "effect": effect, "decides": effect == "same"})
+    return out[:MAX_RULES]
+
+
+def rule_label(rule: dict[str, Any]) -> str:
+    return " + ".join(rule["fields"])
+
+
+_FIELD_ORDER = ["name", "name2", "street", "house", "street2", "city", "postcode", "region", "country"]
+
+
+def field_rank(b: str, a: str = "") -> int:
+    """Order of fields as people read them: name, street, house number, city, postal code, region, country."""
+    k = _kind(b) or _kind(a)
+    return _FIELD_ORDER.index(k) if k in _FIELD_ORDER else len(_FIELD_ORDER)
+
+
+def _rule_rank(rule: dict[str, Any], k: int) -> tuple[int, int, int]:
+    """Smaller is stronger: duplicate before check before shown only, more fields first, then the order given."""
+    return EFFECTS.index(rule["effect"]), -len(rule["fields"]), k
+
+
 def classify_one(rec: float | None, det: float | None, has_detail: bool, hi: float, lo: float) -> str:
     rec = rec or 0.0
     if rec >= hi:
@@ -905,9 +1000,26 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
         if key_field:
             rec = 100.0
         combined = (rec or 0) if det is None or not has_detail else 0.6 * (rec or 0) + 0.4 * det
-        return combined, rec, det, scores, notes
+        return combined, rec, det, scores, notes, sims
+
+    rules = rules_of({**meta, "mapping": mapping})
+    first_index = {}
+    for i, m in enumerate(mapping):
+        first_index.setdefault(m["b"], i)
+    rule_fields = [[first_index[f] for f in r["fields"]] for r in rules]
+    group_of_field = {i: g for g, f in enumerate(members) for i in f}
+    rule_groups = [{group_of_field[i] for i in f if i in group_of_field} for f in rule_fields]
+    gindex = {g["name"]: k for k, g in enumerate(groups)}
+    rule_group = [gindex.get(r["group"], -1) for r in rules]
+    rank = [_rule_rank(r, k) for k, r in enumerate(rules)]
+    effect = [r["effect"] for r in rules]
+    has_ladder = [any(rg == g for rg in rule_group) for g in range(len(groups))]
+    country = [[i for i in f if _pair_kind(mapping[i]) == "country"] for f in members]   # must be the same
+    same_value = hi / 100.0
 
     n, ng = len(b), len(groups)
+    out_mask = np.zeros(n, dtype=np.int64)
+    out_rule = np.full(n, -1, dtype=np.int64)
     out_a = np.full(n, -1, dtype=np.int64)
     out_status = np.full(n, "new", dtype=object)
     out_score, out_second = np.zeros(n), np.zeros(n)
@@ -915,6 +1027,15 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     out_groups = np.full((n, ng), np.nan)
     out_notes = [[""] * ng for _ in range(n)]
     out_reason = [""] * n
+    out_ga = np.full((n, ng), -1, dtype=np.int64)       # per group: its own best A row, score, level, outcome
+    out_gs = np.full((n, ng), np.nan)
+    out_gl = np.full((n, ng), -1, dtype=np.int64)
+    out_gst = np.full((n, ng), "not_found", dtype=object)
+    for g, f in enumerate(members):
+        empty = np.ones(n, dtype=bool)
+        for i in f:
+            empty &= (b_norm[i] == "").to_numpy()
+        out_gst[empty, g] = "no_data"
     step = max(1, n // 100)
     started = time.monotonic()
     per_group = _CANDIDATES if ng == 1 else max(4, _CANDIDATES - 1)
@@ -933,9 +1054,37 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
             cands += [r for r in finder.find(br, per_group) if r not in found and r not in cands]
         best = None
         best_det = None
+        best_rule = None         # (strictness, candidate, evaluation, rule index) of the strictest combination met
+        best_decider = None
+        mask = 0
         second = 0.0
+        gbest: list[Any] = [None] * ng
         for ar in cands:
             ev = evaluate(br, ar, found.get(ar))
+            sims = ev[5]
+            other_country = [any(sims[i] is not None and sims[i] < 1.0 for i in country[g]) for g in range(ng)]
+            level = [-1] * ng
+            for k, fields in enumerate(rule_fields):
+                if rule_group[k] >= 0 and other_country[rule_group[k]]:
+                    continue
+                if all(sims[i] is not None and sims[i] >= same_value for i in fields):
+                    mask |= 1 << k
+                    g = rule_group[k]
+                    if g >= 0 and (level[g] < 0 or rank[k] < rank[level[g]]):
+                        level[g] = k
+                    strict = tuple(-x for x in rank[k])
+                    if best_rule is None or strict > best_rule[0]:
+                        best_rule = (strict, ar, ev, k)
+                    if effect[k] == "same" and (best_decider is None or strict > best_decider[0]):
+                        best_decider = (strict, ar, ev, k)
+            for g in range(ng):
+                sc = ev[3][g]
+                if sc is None:
+                    continue
+                key = ((1,) + tuple(-x for x in rank[level[g]])) if level[g] >= 0 else (0, 0, 0, 0)
+                key = key + (not other_country[g], sc)
+                if gbest[g] is None or key > gbest[g][0]:
+                    gbest[g] = (key, ar, sc, level[g])
             if best is None or ev[0] > best[1][0]:
                 if best is not None:
                     second = max(second, best[1][0])
@@ -944,19 +1093,49 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
                 second = max(second, ev[0])
             if has_detail and ev[2] is not None and (best_det is None or ev[2] > best_det[1][2]):
                 best_det = (ar, ev)
+        for g in range(ng):
+            if gbest[g] is None or out_gst[br, g] == "no_data":
+                continue
+            key, gar, sc, lv = gbest[g]
+            out_ga[br, g], out_gs[br, g], out_gl[br, g] = gar, sc, lv
+            if not key[-2]:                       # only found in another country: not the same
+                out_gst[br, g] = "not_found"
+            elif lv >= 0 and effect[lv] == "same":
+                out_gst[br, g] = "found"
+            elif lv >= 0 and effect[lv] == "check":
+                out_gst[br, g] = "similar"
+            elif has_ladder[g]:
+                out_gst[br, g] = "similar" if sc >= hi else "not_found"
+            else:
+                out_gst[br, g] = "found" if sc >= hi else "similar" if sc >= lo else "not_found"
         if best is None:
             continue
-        ar, (combined, rec, det, scores, notes) = best
+        ar, (combined, rec, det, scores, notes, _sims) = best
         status = classify_one(rec, det, has_detail, hi, lo)
         if status == "new" and best_det is not None and best_det[1][2] >= hi:
-            ar, (combined, rec, det, scores, notes) = best_det          # the address is there, under another record
+            ar, (combined, rec, det, scores, notes, _sims) = best_det   # the address is there, under another record
             status = "other_record"
+        rule_used = best_rule[3] if best_rule else -1
+        if best_decider is not None and status != "exists":
+            # the same values on a combination that counts as the same record: decided, no review needed, unless
+            # another group that identifies the record is known and differs (same address, other name)
+            _strict, c_ar, c_ev, k = best_decider
+            others = [c_ev[3][g] for g in range(ng)
+                      if g not in rule_groups[k] and roles[g] == "record" and c_ev[3][g] is not None]
+            conflict = bool(others) and min(others) < lo
+            new_status = ("other_record" if has_detail else "review") if conflict else "exists"
+            if not (new_status == "review" and status == "review"):
+                ar, (combined, rec, det, scores, notes, _sims) = c_ar, c_ev
+                status, rule_used = new_status, k
+                if status == "exists":           # the score says how alike the deciding fields are
+                    combined = max(combined, 100.0 * float(np.mean([_sims[i] for i in rule_fields[k]])))
+        out_mask[br], out_rule[br] = mask, rule_used
         out_a[br], out_status[br], out_score[br], out_second[br] = ar, status, combined, second
         out_record[br] = np.nan if rec is None else rec
         out_detail[br] = np.nan if det is None else det
         out_groups[br] = [np.nan if s is None else s for s in scores]
         out_notes[br] = notes
-        out_reason[br] = " · ".join(
+        out_reason[br] = (f"same {rule_label(rules[rule_used])} · " if rule_used >= 0 else "") + " · ".join(
             f"{g['name']} {round(s)}%" + (f" ({nt})" if nt else "") if s is not None else f"{g['name']} –"
             for g, s, nt in zip(groups, scores, notes))
 
@@ -971,6 +1150,18 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
         result[f"g{g}_note"] = [row[g] for row in out_notes]
     result["pattern"] = [" · ".join(f"{grp['name']} {mark(s, hi, lo)}" for grp, s in zip(groups, row))
                          for row in out_groups.tolist()]
+    result["rules"] = out_mask
+    result["rule"] = out_rule
+    for g, f in enumerate(members):
+        mine = [k for k in range(len(rules)) if rule_group[k] == g and effect[k] == "same"]
+        key_fields = rule_fields[min(mine, key=lambda k: rank[k])] if mine else f
+        key_fields = list(key_fields) + [i for i in country[g] if i not in key_fields]   # within one country
+        keys = pd.Series(["\x1f".join(b_vals[i][r] for i in key_fields) for r in range(n)])
+        keys[[not all(b_vals[i][r] for i in key_fields) for r in range(n)]] = None
+        repeats = keys.map(keys.value_counts()).fillna(1).astype(int) - 1
+        result[f"g{g}_a"], result[f"g{g}_best"] = out_ga[:, g], out_gs[:, g].round(1)
+        result[f"g{g}_lvl"], result[f"g{g}_st"] = out_gl[:, g], out_gst[:, g]
+        result[f"g{g}_dup"] = repeats.to_numpy()
     hits = result.loc[result["status"].isin(["exists", "new_detail"]), "a_row"].value_counts()
     result["a_hits"] = result["a_row"].map(hits).fillna(0).astype(int)
     result.to_pickle(_dir(cid) / "result.pkl")
@@ -978,7 +1169,12 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     _words.pop(cid, None)
     meta = get(cid)                                      # decisions may have changed while running
     meta["last_run"] = {"at": time.time(), "rows_a": len(a), "rows_b": n, "has_detail": has_detail,
-                        "groups": [{"name": g["name"], "role": r} for g, r in zip(groups, roles)],
+                        "groups": [{"name": g["name"], "role": r, "ladder": has_ladder[k],
+                                    "fields": sorted(([mapping[i]["b"], mapping[i]["a"]] for i in members[k]),
+                                                     key=lambda ba: field_rank(*ba)),
+                                    "country": [mapping[i]["b"] for i in country[k]]}
+                                   for k, (g, r) in enumerate(zip(groups, roles))],
+                        "rules": rules,
                         "setup": _run_key(meta), "settings": settings,
                         "seconds": round(time.monotonic() - started, 1)}
     save_meta(meta)
@@ -990,7 +1186,7 @@ def _run_key(meta: dict[str, Any]) -> str:
     groups = groups_of(meta)
     return json.dumps([_setup_key(meta["sides"]["a"]), _setup_key(meta["sides"]["b"]),
                        [{k: v for k, v in m.items() if k not in ("why", "confidence")} for m in meta["mapping"]],
-                       groups, meta.get("settings")], sort_keys=True)
+                       groups, rules_of(meta), meta.get("settings")], sort_keys=True)
 
 
 # ── Results ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1035,6 +1231,8 @@ def result(cid: str) -> pd.DataFrame | None:
     df = pd.read_pickle(path)
     if "pattern" not in df.columns:                      # a run from before groups
         df["pattern"] = ""
+    if "rules" not in df.columns:                        # a run from before combinations
+        df["rules"], df["rule"] = 0, -1
     meta = get(cid)
     decisions = meta.get("decisions") or {}
     df["decision"] = df["b_row"].astype(str).map(decisions).fillna("")
@@ -1058,11 +1256,125 @@ def summary(cid: str) -> dict[str, Any] | None:
         "labels": labels(meta),
         "groups": (meta.get("last_run") or {}).get("groups") or [],
         "patterns": [{"pattern": p, "final": f, "count": int(c)} for p, f, c in patterns.itertuples(index=False)],
+        "rules": rule_counts(meta, df),
+        "by_group": group_summary(meta, df),
         "decided": int((df["decision"] != "").sum()),
         "shared_a": int((df["a_hits"] > 1).sum()),
         "stale": (meta.get("last_run") or {}).get("setup") != _run_key(meta),
         "last_run": meta.get("last_run"),
     }
+
+
+def rule_counts(meta: dict[str, Any], df: pd.DataFrame) -> list[dict[str, Any]]:
+    """Per combination of the last run: records with a match on these fields, and records for which it was the
+    strictest combination met."""
+    rules = (meta.get("last_run") or {}).get("rules") or []
+    masks, best = df["rules"].to_numpy().astype(np.int64), df["rule"].to_numpy()
+    return [{"label": rule_label(r), "fields": r["fields"], "decides": r["decides"],
+             "any": int(((masks >> k) & 1).sum()), "best": int((best == k).sum())} for k, r in enumerate(rules)]
+
+
+GROUP_STATUSES = ("found", "similar", "not_found", "no_data")
+
+
+def group_labels(meta: dict[str, Any], group: str) -> dict[str, dict[str, str]]:
+    """Outcome of one group on its own, in the words of the comparison: found, similar, not found, no value."""
+    la, lb = meta["sides"]["a"]["label"], meta["sides"]["b"]["label"]
+    g = group if any(c.isupper() for c in group[1:]) else group.lower()     # "address", but "Tax & IDs"
+    return {
+        "found": {"label": f"Same {g} in {la}", "action": "Duplicate: do not create it again."},
+        "similar": {"label": f"Similar {g} — check", "action": "Likely the same: check by hand."},
+        "not_found": {"label": f"{group} not in {la}", "action": f"New {g}."},
+        "no_data": {"label": f"No {g} in {lb}", "action": "Nothing to compare."},
+    }
+
+
+def group_summary(meta: dict[str, Any], df: pd.DataFrame) -> list[dict[str, Any]]:
+    """Each group on its own: how many records of B have the same / a similar / no such value in A, by which level
+    of fields (street + postal code + city ...), and how many repeat within B itself."""
+    last = meta.get("last_run") or {}
+    rules = last.get("rules") or []
+    out = []
+    for g, grp in enumerate(last.get("groups") or []):
+        if f"g{g}_st" not in df.columns:                 # a run from before groups were shown on their own
+            return []
+        st = df[f"g{g}_st"].value_counts()
+        lvl = df[f"g{g}_lvl"].value_counts()
+        levels = [{"k": k, "label": rule_label(r), "fields": r["fields"], "effect": r["effect"],
+                   "means": EFFECT_TEXT[r["effect"]], "count": int(lvl.get(k, 0))}
+                  for k, r in enumerate(rules) if r.get("group") == grp["name"]]
+        with_data = int(len(df) - st.get("no_data", 0))
+        out.append({
+            "index": g, "name": grp["name"], "role": grp["role"], "fields": grp.get("fields") or [],
+            "country": grp.get("country") or [], "ladder": bool(grp.get("ladder")),
+            "counts": {s: int(st.get(s, 0)) for s in GROUP_STATUSES},
+            "labels": group_labels(meta, grp["name"]),
+            "levels": levels,
+            "no_level": int(with_data - sum(lv["count"] for lv in levels)) if levels else 0,
+            "repeated_in_b": int((df[f"g{g}_dup"] > 0).sum()),
+            "shared_a": int(df.loc[df[f"g{g}_st"] == "found", f"g{g}_a"].duplicated(keep=False).sum()),
+        })
+    return out
+
+
+def _search_hit(meta: dict[str, Any], b: pd.DataFrame, q: str) -> np.ndarray:
+    needle = _base([q])[0]
+    mapped_b = [m["b"] for m in meta["mapping"] if m.get("b") in b.columns]
+    cols = [c for c in dict.fromkeys(meta["sides"]["b"]["id_cols"] + mapped_b) if c in b.columns]
+    hit = np.zeros(len(b), dtype=bool)
+    for c in cols:
+        hit |= _base(_as_text(b[c])).str.contains(needle, regex=False).to_numpy()
+    return hit
+
+
+def group_rows(cid: str, g: int, status: str = "", level: int = -1, q: str = "", offset: int = 0,
+               limit: int = 50, sort: str = "", repeated: bool = False) -> dict[str, Any]:
+    """Rows of one group on its own: the B values of the group, its own best match in A and, field by field, how
+    similar. level >= 0: rows that reached this level; -2: rows with a value but no level."""
+    meta = get(cid)
+    df = result(cid)
+    if df is None or f"g{g}_st" not in df.columns:
+        return {"total": 0, "rows": [], "error": "Run the match again to see the groups on their own."}
+    a, b = dataset(cid, meta, "a"), dataset(cid, meta, "b")
+    if len(b) != len(df):
+        return {"total": 0, "rows": [], "error": "The files changed since the last run: run the match again."}
+    last = meta.get("last_run") or {}
+    groups, rules = last.get("groups") or [], last.get("rules") or []
+    if not 0 <= g < len(groups):
+        return {"total": 0, "rows": []}
+    view = df
+    if status:
+        view = view[view[f"g{g}_st"] == status]
+    if level >= 0:
+        view = view[view[f"g{g}_lvl"] == level]
+    elif level == -2:
+        view = view[(view[f"g{g}_lvl"] == -1) & (view[f"g{g}_st"] != "no_data")]
+    if repeated:
+        view = view[view[f"g{g}_dup"] > 0]
+    if q.strip():
+        view = view[_search_hit(meta, b, q)[view["b_row"].to_numpy()]]
+    if sort in ("score", "-score"):
+        view = view.sort_values(f"g{g}_best", ascending=sort == "-score", kind="stable", na_position="last")
+    total = len(view)
+    page = view.iloc[offset: offset + limit]
+    name = groups[g]["name"]
+    tables = _word_tables(cid)
+    out = []
+    records = page.to_dict("records")
+    all_fields = _pairs_fields(meta, a, b, [(int(r["b_row"]), int(r[f"g{g}_a"])) for r in records], tables, name)
+    for r, fields in zip(records, all_fields):
+        br, ar, lv = int(r["b_row"]), int(r[f"g{g}_a"]), int(r[f"g{g}_lvl"])
+        fields = sorted(fields, key=lambda f: field_rank(f["b"], f["a"]))
+        out.append({
+            "b_row": br, "a_row": ar, "status": r[f"g{g}_st"], "score": _clean(r[f"g{g}_best"]),
+            "level": lv, "level_label": rule_label(rules[lv]) if 0 <= lv < len(rules) else "",
+            "effect": rules[lv]["effect"] if 0 <= lv < len(rules) else "",
+            "repeated_in_b": int(r[f"g{g}_dup"]), "final": r["final"], "overall_a": int(r["a_row"]),
+            "b_id": _id_text(b, meta["sides"]["b"]["id_cols"], np.array([br]))[0],
+            "a_id": _id_text(a, meta["sides"]["a"]["id_cols"], np.array([ar]))[0] if ar >= 0 else "",
+            "fields": fields,
+        })
+    return {"total": total, "rows": out}
 
 
 def _id_text(df: pd.DataFrame, cols: list[str], rows: np.ndarray) -> list[str]:
@@ -1074,7 +1386,7 @@ def _id_text(df: pd.DataFrame, cols: list[str], rows: np.ndarray) -> list[str]:
 
 
 def rows_page(cid: str, status: str = "", q: str = "", offset: int = 0, limit: int = 50,
-              sort: str = "", pattern: str = "") -> dict[str, Any]:
+              sort: str = "", pattern: str = "", rule: int = -1) -> dict[str, Any]:
     """Result rows, each with its groups: the group's score and, field by field, both values and how similar."""
     meta = get(cid)
     df = result(cid)
@@ -1090,21 +1402,21 @@ def rows_page(cid: str, status: str = "", q: str = "", offset: int = 0, limit: i
         view = view[view["final"] == status]
     if pattern:
         view = view[view["pattern"] == pattern]
+    if rule >= 0:
+        view = view[((view["rules"].to_numpy().astype(np.int64) >> rule) & 1) == 1]
+    elif rule == -2:                                    # no combination met
+        view = view[view["rule"] == -1]
     if q.strip():
-        needle = _base([q])[0]
-        mapped_b = [m["b"] for m in meta["mapping"] if m.get("b") in b.columns]
-        cols = [c for c in dict.fromkeys(meta["sides"]["b"]["id_cols"] + mapped_b) if c in b.columns]
-        hit = np.zeros(len(b), dtype=bool)
-        for c in cols:
-            hit |= _base(_as_text(b[c])).str.contains(needle, regex=False).to_numpy()
-        view = view[hit[view["b_row"].to_numpy()]]
+        view = view[_search_hit(meta, b, q)[view["b_row"].to_numpy()]]
     if sort == "score":
         view = view.sort_values("score", ascending=False, kind="stable")
     elif sort == "-score":
         view = view.sort_values("score", kind="stable")
     total = len(view)
     page = view.iloc[offset: offset + limit]
-    return {"total": total, "rows": [_row(meta, a, b, r) for r in page.to_dict("records")]}
+    records = page.to_dict("records")
+    fields = _pairs_fields(meta, a, b, [(int(r["b_row"]), int(r["a_row"])) for r in records], _word_tables(cid))
+    return {"total": total, "rows": [_row(meta, a, b, r, f) for r, f in zip(records, fields)]}
 
 
 _words: dict[str, list[dict[str, float] | None]] = {}
@@ -1122,24 +1434,45 @@ def _clean(v: Any) -> Any:
     return None if v is None or (isinstance(v, float) and v != v) else v
 
 
-def _row(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, r: dict[str, Any]) -> dict[str, Any]:
-    br, ar = int(r["b_row"]), int(r["a_row"])
-    tables = _word_tables(meta["id"])
-    mapping = [m for m in meta["mapping"] if m.get("a") and m.get("b")]
-    run_groups = (meta.get("last_run") or {}).get("groups") or [{"name": g["name"], "role": g["role"]} for g in groups_of(meta)]
-    by_group: dict[str, list[dict[str, Any]]] = {g["name"]: [] for g in run_groups}
-    for k, m in enumerate(mapping):
-        if m["a"] not in a.columns or m["b"] not in b.columns:
+def _pairs_fields(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, pairs: list[tuple[int, int]],
+                  tables: list[dict[str, float] | None], group: str | None = None) -> list[list[dict[str, Any]]]:
+    """For each pair of rows (B row, A row or -1): every mapped field (of one group, if given) with both values and
+    how similar they are (0-100). Values are made comparable a whole page at a time."""
+    out: list[list[dict[str, Any]]] = [[] for _ in pairs]
+    if not pairs:
+        return out
+    b_rows = [br for br, _ar in pairs]
+    a_rows = [max(ar, 0) for _br, ar in pairs]
+    for k, m in enumerate(m for m in meta["mapping"] if m.get("a") and m.get("b")):
+        if m["a"] not in a.columns or m["b"] not in b.columns or (group and pair_group(m) != group):
             continue
         method = m.get("method") or "text"
         weigh = _weigher(tables[k]) if k < len(tables) else None
-        vb = _as_text(b[m["b"]].iloc[[br]])[0]
-        va = _as_text(a[m["a"]].iloc[[ar]])[0] if ar >= 0 else ""
-        sim = similarity(normalize(pd.Series([va]), method)[0], normalize(pd.Series([vb]), method)[0], method,
-                         weigh) if va and vb else None
-        by_group.setdefault(pair_group(m), []).append(
-            {"a": m["a"], "b": m["b"], "va": va, "vb": vb, "key": bool(m.get("key")),
-             "sim": None if sim is None else round(100 * sim)})
+        vbs = _as_text(b[m["b"]].iloc[b_rows])
+        vas = [v if ar >= 0 else "" for v, (_br, ar) in zip(_as_text(a[m["a"]].iloc[a_rows]), pairs)]
+        nb = normalize(pd.Series(vbs, dtype=object), method).tolist()
+        na = normalize(pd.Series(vas, dtype=object), method).tolist()
+        for j, (va, vb) in enumerate(zip(vas, vbs)):
+            sim = similarity(na[j], nb[j], method, weigh) if va and vb and na[j] and nb[j] else None
+            out[j].append({"group": pair_group(m), "a": m["a"], "b": m["b"], "va": va, "vb": vb,
+                           "key": bool(m.get("key")), "sim": None if sim is None else round(100 * sim)})
+    return out
+
+
+def _pair_fields(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, br: int, ar: int,
+                 tables: list[dict[str, float] | None]) -> list[dict[str, Any]]:
+    return _pairs_fields(meta, a, b, [(br, ar)], tables)[0]
+
+
+def _row(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, r: dict[str, Any],
+         fields: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    br, ar = int(r["b_row"]), int(r["a_row"])
+    run_groups = (meta.get("last_run") or {}).get("groups") or [{"name": g["name"], "role": g["role"]} for g in groups_of(meta)]
+    by_group: dict[str, list[dict[str, Any]]] = {g["name"]: [] for g in run_groups}
+    if fields is None:
+        fields = _pair_fields(meta, a, b, br, ar, _word_tables(meta["id"]))
+    for f in [dict(x) for x in fields]:
+        by_group.setdefault(f.pop("group"), []).append(f)
     groups = []
     for g_index, g in enumerate(run_groups):
         groups.append({"name": g["name"], "role": g["role"], "score": _clean(r.get(f"g{g_index}")),
@@ -1150,6 +1483,7 @@ def _row(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, r: dict[str, An
         "b_row": br, "a_row": ar, "status": r["status"], "final": r["final"], "decision": r["decision"],
         "score": _clean(r["score"]), "record": _clean(r["record"]), "detail": _clean(r["detail"]),
         "second": _clean(r["second"]), "reason": r["reason"], "pattern": r.get("pattern", ""),
+        "matched_on": _rule_name(meta, int(r.get("rule", -1))),
         "a_hits": int(r["a_hits"]),
         "b_id": _id_text(b, meta["sides"]["b"]["id_cols"], np.array([br]))[0],
         "a_id": _id_text(a, meta["sides"]["a"]["id_cols"], np.array([ar]))[0] if ar >= 0 else "",
@@ -1157,6 +1491,11 @@ def _row(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, r: dict[str, An
         "a_source": f"{a['_source'].iloc[ar]} line {a['_line'].iloc[ar]}" if ar >= 0 else "",
         "groups": groups,
     }
+
+
+def _rule_name(meta: dict[str, Any], k: int) -> str:
+    rules = (meta.get("last_run") or {}).get("rules") or []
+    return rule_label(rules[k]) if 0 <= k < len(rules) else ""
 
 
 def decide(cid: str, b_rows: list[int], decision: str) -> dict[str, Any] | None:

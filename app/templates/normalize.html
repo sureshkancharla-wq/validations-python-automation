@@ -125,7 +125,7 @@
   <section class="card">
     <div class="card-head">
       <h3>Normalize a file</h3>
-      <span class="muted">— empty, space-only and only-zero values (0, 000, 0.00, -0) become real blanks; nothing else changes</span>
+      <span class="muted">— empty and space-only values become real blanks, and so do zeros (0, 000, 0.00, -0) in columns that hold nothing but zeros; nothing else changes</span>
     </div>
     <div class="card-body">
       <p class="muted" style="margin-bottom:.6rem">Pick a file you profiled on the Data Profiling page. Its saved copy is used, so nothing is uploaded again.
@@ -134,7 +134,7 @@
 
       <div class="options">
         <label><input type="checkbox" id="opt-zeros" checked />
-          <span>Blank values that are only zeros<span class="hint">0, 000, 0.0, 0,00, -0 as text or number. Untick to only clean empty and space-only values.</span></span></label>
+          <span>Blank values that are only zeros<span class="hint">0, 000, 0.0, 0,00, -0 as text or number — only in columns where every filled value is a zero. A column with other values too keeps its zeros: there 0 is a real value. Untick to only clean empty and space-only values.</span></span></label>
         <label><input type="checkbox" id="opt-rows" checked />
           <span>Remove rows that end up completely empty<span class="hint">A row whose every value was empty or zero.</span></span></label>
         <label><input type="checkbox" id="opt-cols" />
@@ -335,9 +335,9 @@ function renderColumns() {
     .sort((a, b) => (b.empty + b.zero) - (a.empty + a.zero));
   document.getElementById('col-body').innerHTML = rows.map(c => `<tr>
       <td>${esc(c.sheet)}</td><td class="col-name">${esc(c.column)}</td>
-      <td class="num">${fmt(c.empty)}</td><td class="num">${c.zeros_kept ? '<span class="muted">kept</span>' : fmt(c.zero)}</td>
+      <td class="num">${fmt(c.empty)}</td><td class="num">${c.zeros_kept ? `<span class="muted">${c.zero_kept ? fmt(c.zero_kept) + ' kept' : 'kept'}</span>` : fmt(c.zero)}</td>
       <td class="num"><b>${fmt(c.empty + c.zero)}</b></td>
-      <td>${c.removed ? 'Column removed (empty)' : c.zeros_kept ? 'Zeros kept' : ''}</td></tr>`).join('');
+      <td>${c.removed ? 'Column removed (empty)' : c.zeros_reason === 'other_values' ? 'Zeros kept — the column has other values' : c.zeros_kept ? 'Zeros kept — listed by you' : ''}</td></tr>`).join('');
   document.getElementById('col-empty').textContent = rows.length ? '' : (show === 'changed' ? 'No column had empty or zero-only values.' : 'No columns match.');
 }
 

@@ -46,12 +46,27 @@ class NormalizeTests(unittest.TestCase):
         df = out["MARA"]
         self.assertEqual(len(df), 4)                                           # the last row is now fully empty
         self.assertEqual(df["MATNR"].tolist(), ["000000000000100001", "M2", "M3", None])   # leading zeros kept
-        self.assertEqual(df["MTART"].tolist(), ["FERT", None, None, None])
-        self.assertEqual(df["LABOR"].tolist(), [None, None, "0A", "10"])
+        self.assertEqual(df["MTART"].tolist(), ["FERT", "0", "000", None])       # zeros next to FERT stay
+        self.assertEqual(df["LABOR"].tolist(), ["-0", ".0", "0A", "10"])          # zeros next to data stay
         self.assertEqual(original["MTART"].tolist(), ["FERT", "0", "000", "", None])    # input untouched
         cols = {c["column"]: c for c in report[0]["columns"]}
-        self.assertEqual((cols["MTART"]["empty"], cols["MTART"]["zero"]), (1, 2))
+        self.assertEqual((cols["MTART"]["empty"], cols["MTART"]["zero"], cols["MTART"]["zero_kept"]), (1, 0, 2))
+        self.assertEqual(cols["MTART"]["zeros_reason"], "other_values")
         self.assertEqual((report[0]["rows"], report[0]["rows_after"]), (5, 4))
+
+    def test_zeros_blanked_only_where_the_column_has_nothing_else(self):
+        df = pd.DataFrame({"ONLY_ZEROS": ["0", "000", " ", None, 0.0],
+                           "QTY": [0, 5, 0, 12, None],
+                           "CODE": ["00", "", None, "  ", "0,00"]}, dtype=object)
+        out, report = nz.normalize_frames({"S": df}, drop_empty_rows=False)
+        self.assertTrue(out["S"]["ONLY_ZEROS"].isna().all())
+        self.assertEqual(out["S"]["QTY"].tolist()[:4], [0, 5, 0, 12])
+        self.assertTrue(out["S"]["CODE"].isna().all())
+        cols = {c["column"]: c for c in report[0]["columns"]}
+        self.assertEqual((cols["ONLY_ZEROS"]["empty"], cols["ONLY_ZEROS"]["zero"]), (1, 3))
+        self.assertEqual((cols["QTY"]["zero"], cols["QTY"]["zero_kept"], cols["QTY"]["zeros_reason"]), (0, 2, "other_values"))
+        _, report = nz.normalize_frames({"S": pd.DataFrame({"N": pd.Series([0, 3, 0], dtype="int64")})})
+        self.assertEqual(report[0]["columns"][0]["zero_kept"], 2)                 # numbers too
 
     def test_zeros_can_be_kept_per_column_or_everywhere(self):
         out, report = nz.normalize_frames({"MARA": frame()}, keep_zero_columns=["brgew"])
@@ -59,6 +74,9 @@ class NormalizeTests(unittest.TestCase):
         self.assertTrue({c["column"]: c for c in report[0]["columns"]}["BRGEW"]["zeros_kept"])
         out, _ = nz.normalize_frames({"MARA": frame()}, zeros=False)
         self.assertEqual(out["MARA"]["MTART"].tolist()[:4], ["FERT", "0", "000", None])  # blanks still cleaned
+        df = pd.DataFrame({"Z": ["0", "00", ""]}, dtype=object)
+        out, report = nz.normalize_frames({"S": df}, zeros=False, drop_empty_rows=False)
+        self.assertEqual(out["S"]["Z"].tolist(), ["0", "00", None])                # not even zero-only columns
 
     def test_empty_columns_can_be_dropped(self):
         df = pd.DataFrame({"A": ["x", "y"], "B": ["0", " "], "C": [None, None]}, dtype=object)
@@ -69,7 +87,7 @@ class NormalizeTests(unittest.TestCase):
 
 class FileTests(unittest.TestCase):
     def test_written_file_reads_back_like_the_normalized_frames(self):
-        source = pd.DataFrame({"MATNR": ["000123", "M2", "M3"], "MTART": ["FERT", "0", "HALB"],
+        source = pd.DataFrame({"MATNR": ["000123", "M2", "M3"], "MTART": ["0", "000", None],
                                "BRGEW": [1.5, 0, 2], "ERSDA": [datetime(2024, 1, 2), None, datetime(2023, 5, 6)]},
                               dtype=object)
         out, _ = nz.normalize_frames({"MARA": source})
@@ -109,7 +127,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(nz.label_rows(csv, "f.csv", {"Sheet1"}), {"Sheet1": ["Material", "Material type"]})
 
     def test_csv_output(self):
-        out, _ = nz.normalize_frames({"Sheet1": pd.DataFrame({"A": ["0", "x"], "B": [np.nan, "000"]}, dtype=object)})
+        out, _ = nz.normalize_frames({"Sheet1": pd.DataFrame({"A": [" ", "x"], "B": [np.nan, "000"]}, dtype=object)})
         self.assertEqual(nz.to_csv(out["Sheet1"]).decode("utf-8-sig"), "A,B\nx,\n")   # the first row became empty and was dropped
 
 

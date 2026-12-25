@@ -82,6 +82,15 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(self.norm(12345.0, "exact"), "12345")
         self.assertEqual(self.norm("+49 30 1234567", "number"), self.norm("030 1234567", "number")[-9:])
 
+    def test_extra_spaces_do_not_matter(self):
+        messy = pd.Series(["  New \t York  ", "NEW\u00a0\u00a0YORK", "new\nyork", "New\u200b York", "   "])
+        for method in ("exact", "text", "name", "address"):
+            got = cm.normalize(messy, method).tolist()
+            self.assertEqual(got[:4], ["NEW YORK"] * 4, method)
+            self.assertEqual(got[4], "", method)                         # only spaces: empty
+        self.assertEqual(cm.normalize(pd.Series([" DE 123  456 "]), "code").tolist(), ["DE123456"])
+        self.assertEqual(cm.normalize(pd.Series([" +49 30  1234567 "]), "number").tolist(), ["301234567"])   # last 9 digits
+
     def test_similarity(self):
         sim = cm.similarity
         self.assertEqual(sim("SHARMA STEEL TRADERS", "TRADERS SHARMA STEEL", "name"), 1.0)
@@ -205,8 +214,106 @@ class MatchTests(unittest.TestCase):
         self.assertIn("Address score", heads)
         self.assertIn("IFS: ZIP_CODE", heads)
         overview = " ".join(str(c.value) for r in book["Overview"].iter_rows() for c in r if c.value)
-        self.assertIn("What we found", overview)
-        self.assertIn("Combinations of groups", overview)
+        self.assertIn("What to load", overview)
+        self.assertIn("Each group on its own", overview)
+        self.assertIn("Duplicate check, level by level", overview)
+        self.assertIn("ADDRESS1 + CITY + ZIP_CODE", overview)
+        self.assertIn("Same address in ECC", overview)
+        self.assertIn("Same Tax & IDs in ECC", overview)
+        self.assertIn("Matched on", heads)
+        self.assertEqual(book.sheetnames[1:4], ["Name (group)", "Tax & IDs (group)", "Address (group)"])
+        ws = book["Address (group)"]
+        heads = [c.value for c in ws[2]]
+        self.assertEqual(heads[:3], ["IFS record", "Outcome", "Fields that match"])
+        self.assertEqual([h for h in heads if h and h.startswith("IFS: ")],
+                         ["IFS: ADDRESS1", "IFS: CITY", "IFS: ZIP_CODE", "IFS: COUNTRY"])     # read as an address
+        first = [c.value for c in ws[3]]
+        self.assertEqual(first[1], "Same address in ECC")
+        self.assertEqual(first[2], "ADDRESS1 + CITY + ZIP_CODE")
+
+    def test_default_combinations(self):
+        rules = cm.rules_of(cm.get(self.cid))                            # strongest first; the country is a condition
+        self.assertEqual([(r["group"], cm.rule_label(r), r["effect"]) for r in rules],
+                         [("Address", "ADDRESS1 + CITY + ZIP_CODE", "same"), ("Address", "ADDRESS1 + ZIP_CODE", "same"),
+                          ("Address", "ADDRESS1 + CITY", "check"), ("Address", "ADDRESS1", "info")])
+        meta = cm.get(self.cid)                                          # a level never spans two groups
+        meta["rules"] = [{"fields": ["ADDRESS1", "CUSTOMER_NAME", "CITY"], "decides": True}]
+        self.assertEqual(cm.rules_of(meta), [{"group": "Address", "fields": ["ADDRESS1", "CITY"], "effect": "same", "decides": True}])
+
+    def _with_nameless_row(self):
+        meta = cm.get(self.cid)
+        cm.remove_file(self.cid, "b", meta["sides"]["b"]["files"][0]["id"])
+        cm.add_files(self.cid, "b", [("IFS_customers.csv", (IFS + "C7;;MG Road 40;560001;Bangalore;IN;\n").encode())])
+        meta = cm.get(self.cid)
+        meta["sides"]["b"]["id_cols"] = ["CUSTOMER_ID"]
+        cm.save_meta(meta)
+
+    def test_deciding_combination(self):
+        self._with_nameless_row()                                        # C7: no name, address of Verma
+        summary = cm.run(self.cid, lambda done, message: None)
+        res = cm.result(self.cid).set_index("b_row")
+        self.assertEqual(res.loc[6, "final"], "exists")                 # same street + city + postcode, no name
+        self.assertEqual(res.loc[6, "a_row"], 1)
+        self.assertEqual(res.loc[6, "score"], 100)
+        self.assertTrue(res.loc[6, "reason"].startswith("same ADDRESS1 + CITY + ZIP_CODE"))
+        self.assertEqual(res.loc[5, "final"], "other_record")           # same address but a different name
+        self.assertEqual(cm.rows_page(self.cid, rule=0)["total"], 4)     # street + city + postal code
+        self.assertTrue(all(r["matched_on"] == "ADDRESS1 + CITY + ZIP_CODE" for r in cm.rows_page(self.cid, rule=0)["rows"]))
+        self.assertEqual(cm.rows_page(self.cid, rule=-2)["total"], 3)   # no combination met
+        address = next(g for g in summary["by_group"] if g["name"] == "Address")
+        self.assertEqual(address["levels"][0]["count"], 4)
+        meta = cm.get(self.cid)                                          # without combinations: left for review
+        meta["rules"] = []
+        cm.save_meta(meta)
+        self.assertTrue(cm.summary(self.cid)["stale"])
+        cm.run(self.cid, lambda done, message: None)
+        self.assertNotEqual(cm.result(self.cid).set_index("b_row").loc[6, "final"], "exists")
+
+    def test_each_group_on_its_own(self):
+        self._with_nameless_row()
+        meta = cm.get(self.cid)
+        cm.remove_file(self.cid, "b", meta["sides"]["b"]["files"][0]["id"])
+        cm.add_files(self.cid, "b", [("IFS_customers.csv", (IFS + "C7;;MG Road 40;560001;Bangalore;IN;\n"
+                                                             "C8;Verma Steel;MG Road 40;560001;Bangalore;DE;\n").encode())])
+        meta = cm.get(self.cid)
+        meta["sides"]["b"]["id_cols"] = ["CUSTOMER_ID"]
+        cm.save_meta(meta)
+        summary = cm.run(self.cid, lambda done, message: None)
+        groups = {g["name"]: g for g in summary["by_group"]}
+        name, address = groups["Name"], groups["Address"]
+        self.assertFalse(name["ladder"])
+        self.assertEqual(name["counts"]["no_data"], 1)                  # C7 has no name
+        self.assertEqual([f[0] for f in address["fields"]], ["ADDRESS1", "CITY", "ZIP_CODE", "COUNTRY"])
+        self.assertEqual(address["country"], ["COUNTRY"])
+        self.assertEqual(address["counts"]["found"], 4)                 # C1, C2, C6 (Blue Ocean's address), C7
+        self.assertEqual(address["repeated_in_b"], 0)                   # C8's country differs from C7's
+        res = cm.result(self.cid).set_index("b_row")
+        g = [x["name"] for x in summary["by_group"]].index("Address")
+        self.assertEqual(res.loc[5, f"g{g}_st"], "found")                # the address on its own is found ...
+        self.assertEqual(res.loc[5, "final"], "other_record")           # ... under a record with another name
+        self.assertEqual(res.loc[7, f"g{g}_st"], "not_found")            # same street in another country
+        self.assertEqual(res.loc[3, f"g{g}_st"], "not_found")            # MG Road 7 is not MG Road 12
+        page = cm.group_rows(self.cid, g, status="found")
+        self.assertEqual(page["total"], 4)
+        row = next(r for r in page["rows"] if r["b_id"] == "C7")
+        self.assertEqual((row["a_id"], row["level_label"], row["effect"]), ("0000000002", "ADDRESS1 + CITY + ZIP_CODE", "same"))
+        self.assertEqual([f["b"] for f in row["fields"]], ["ADDRESS1", "CITY", "ZIP_CODE", "COUNTRY"])
+        self.assertEqual(cm.group_rows(self.cid, g, level=-2)["total"], 4)
+        n = [x["name"] for x in summary["by_group"]].index("Name")
+        self.assertEqual({r["b_id"] for r in cm.group_rows(self.cid, n, status="found")["rows"]}, {"C1", "C2", "C3"})
+        self.assertEqual([r["b_id"] for r in cm.group_rows(self.cid, n, status="similar")["rows"]], ["C8"])   # "Traders" missing
+
+    def test_repeated_within_the_file_to_load(self):
+        meta = cm.get(self.cid)
+        cm.remove_file(self.cid, "b", meta["sides"]["b"]["files"][0]["id"])
+        cm.add_files(self.cid, "b", [("IFS_customers.csv", (IFS + "C9;Green Field Farms Ltd;Farm Lane 1;10001;New York;US;\n").encode())])
+        meta = cm.get(self.cid)
+        meta["sides"]["b"]["id_cols"] = ["CUSTOMER_ID"]
+        cm.save_meta(meta)
+        summary = cm.run(self.cid, lambda done, message: None)
+        g = [x["name"] for x in summary["by_group"]].index("Address")
+        self.assertEqual(summary["by_group"][g]["repeated_in_b"], 2)     # C5 and C9: same address, both new
+        self.assertEqual({r["b_id"] for r in cm.group_rows(self.cid, g, repeated=True)["rows"]}, {"C5", "C9"})
 
     def test_changed_setup_marks_results_stale(self):
         cm.run(self.cid, lambda done, message: None)
@@ -280,6 +387,10 @@ class ApiTests(unittest.TestCase):
         self.assertGreater(self.saved[0][2], 1000)                       # an Excel file
         rows = c.get(f"/match/{cid}/results?limit=10").json()["data"]
         self.assertEqual(rows["total"], 6)
+        summary = c.get(f"/match/{cid}").json()["summary"]
+        g = next(x for x in summary["by_group"] if x["name"] == "Address")
+        rows_g = c.get(f"/match/{cid}/groups/{g['index']}/rows", params={"status": "found"}).json()["data"]
+        self.assertEqual(rows_g["total"], g["counts"]["found"])
         pattern = rows["rows"][0]["pattern"]
         only = c.get(f"/match/{cid}/results", params={"pattern": pattern}).json()["data"]
         self.assertTrue(all(r["pattern"] == pattern for r in only["rows"]))
@@ -297,6 +408,22 @@ class ApiTests(unittest.TestCase):
                                                   "groups": [{"name": "Name", "role": "record"}]}).json()["data"]
         self.assertEqual(meta["mapping"], [{"a": "NAME1", "b": "", "method": "text", "group": "Name", "weight": 0.0, "key": False}])
         self.assertEqual(c.post(f"/match/{cid}/run").status_code, 400)   # no complete pair yet
+
+    def test_combinations_saved_and_reset(self):
+        c = self.client
+        cid = c.post("/match/comparisons", json={"name": "x"}).json()["data"]["id"]
+        mapping = [{"a": "STRAS", "b": "ADDRESS1", "method": "address", "group": "Address", "weight": 3},
+                   {"a": "ORT01", "b": "CITY", "method": "text", "group": "Address", "weight": 1},
+                   {"a": "PSTLZ", "b": "ZIP_CODE", "method": "code", "group": "Address", "weight": 2}]
+        body = c.put(f"/match/{cid}/setup", json={"mapping": mapping}).json()
+        self.assertEqual([r["fields"] for r in body["rules"]],
+                         [["ADDRESS1", "CITY", "ZIP_CODE"], ["ADDRESS1", "ZIP_CODE"], ["ADDRESS1", "CITY"], ["ADDRESS1"]])
+        body = c.put(f"/match/{cid}/setup", json={"mapping": mapping, "rules": [
+            {"group": "Address", "fields": ["ZIP_CODE", "CITY"], "effect": "check"}, {"fields": ["NOT_MAPPED"]}]}).json()
+        self.assertEqual(body["rules"], [{"group": "Address", "fields": ["ZIP_CODE", "CITY"], "effect": "check", "decides": False}])
+        self.assertEqual(c.get(f"/match/{cid}").json()["rules"], body["rules"])
+        body = c.put(f"/match/{cid}/setup", json={"mapping": mapping, "rules": None}).json()
+        self.assertEqual(len(body["rules"]), 4)                          # back to the suggested ones
 
     def test_unknown_comparison(self):
         self.assertEqual(self.client.get("/match/abcdefabcdef").status_code, 404)
