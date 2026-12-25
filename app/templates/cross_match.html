@@ -349,7 +349,8 @@
       <div id="flow-view" class="hide">
         <p class="gintro" id="f-intro"></p>
         <div class="stats" id="f-stats"></div>
-        <div class="tbl-wrap" style="max-height:none;margin-bottom:.8rem"><table class="combos funnel"><thead><tr><th>Step</th><th class="num">Open before</th><th class="num">Found</th><th class="num">Similar — check</th><th class="num">Open after</th></tr></thead><tbody id="f-steps"></tbody></table></div>
+        <div class="tbl-wrap" style="max-height:none;margin-bottom:.8rem"><table class="combos funnel"><thead><tr><th>Step</th><th class="num">Open before</th><th class="num">Found</th><th class="num">Similar — check</th><th class="num" title="Open records the step could not use: a group of the step is empty in them">Skipped — a group empty</th><th class="num">Open after</th></tr></thead><tbody id="f-steps"></tbody></table></div>
+        <div class="note hide" id="f-warn" style="margin-bottom:.8rem"></div>
         <div class="filters">
           <input type="search" id="f-q" placeholder="Search (id, name, address…)" oninput="debounce(loadFlowRows, 350)()" style="width:20rem" aria-label="Search the flow" />
           <select id="f-sort" onchange="M.f.offset=0;loadFlowRows()" aria-label="Sort"><option value="">File order</option><option value="-score">Lowest score first</option><option value="score">Highest score first</option></select>
@@ -493,6 +494,39 @@ function mainColumns(side) {
   ts.filter(t => s.main.includes(t.id)).forEach(t => t.columns.forEach(c => cols.add(c)));
   return [...cols];
 }
+// Tables ticked together are stacked (one export split in parts). Tables with different columns (customers and
+// their addresses) must be joined instead, or every record holds only half of the fields.
+function keyColumn(common) {
+  return common.find(c => /(^|_)(ID|NO|NR|NUMBER|KEY|CODE)$|KUNNR|LIFNR|PARTNER|CUSTOMER|VENDOR|SUPPLIER|ADRNR/i.test(c)) || common[0];
+}
+function stackHint(side) {
+  const s = M.meta.sides[side], main = tablesOf(side).filter(t => s.main.includes(t.id));
+  if (main.length < 2) return '';
+  const first = main[0], firstCols = new Set(first.columns);
+  const odd = main.slice(1).filter(t => {
+    const common = t.columns.filter(c => firstCols.has(c)).length;
+    return common < 0.6 * Math.min(t.columns.length, first.columns.length);
+  });
+  if (!odd.length) return '';
+  return `<div class="note">${odd.map(t => {
+    const common = t.columns.filter(c => firstCols.has(c)), key = keyColumn(common);
+    return `<b>${esc(t.label)}</b> has other columns than <b>${esc(first.label)}</b> (${common.length} in common): stacked, every record holds only the fields of one of them.
+      ${key ? `<button class="btn btn-secondary btn-sm" onclick="joinInstead('${side}', ${jsq(t.id)}, ${jsq(key)})">Join it on ${esc(key)} instead</button>` : 'Untick it and join it on the column that links the two.'}`;
+  }).join('<br>')}</div>`;
+}
+function joinInstead(side, tid, key) {
+  const s = M.meta.sides[side];
+  s.main = s.main.filter(x => x !== tid);
+  s.joins = s.joins.filter(j => j.table !== tid);
+  s.joins.push({ table: tid, left: key, right: key });
+  // fields of the joined table are now named <table>.<column>: the field map follows
+  const t = tablesOf(side).find(x => x.id === tid), stay = new Set(mainColumns(side));
+  if (t) M.meta.mapping.forEach(p => { if (p[side] && !stay.has(p[side]) && t.columns.includes(p[side])) p[side] = `${t.prefix}.${p[side]}`; });
+  if (t) s.id_cols = s.id_cols.map(c => !stay.has(c) && t.columns.includes(c) ? `${t.prefix}.${c}` : c);
+  if (t) M.rules.forEach(r => { if (r.fields.some(f => !stay.has(f) && t.columns.includes(f))) { r.fields = r.fields.map(f => !stay.has(f) && t.columns.includes(f) ? `${t.prefix}.${f}` : f); M.rulesDirty = true; } });
+  toast(`Joined on ${key}: each record now carries the fields of both tables. Check the field map, then run again.`, 'success');
+  saveSetup(true);
+}
 function renderSide(side) {
   const s = M.meta.sides[side], ts = tablesOf(side);
   const others = ts.filter(t => !s.main.includes(t.id));
@@ -508,7 +542,7 @@ function renderSide(side) {
       <input type="checkbox" ${s.main.includes(t.id) ? 'checked' : ''} onchange="toggleMain('${side}','${esc(t.id)}',this.checked)" title="Main table" />
       <span class="name" title="${esc(t.label)}">${esc(t.label)}</span>
       <span class="muted">${fmt(t.rows)} rows · ${t.columns.length} cols</span>
-      <button class="x" title="Remove file" onclick="removeFile('${side}','${t.file.id}')">×</button></div>`).join('')}</div>` : ''}
+      <button class="x" title="Remove file" onclick="removeFile('${side}','${t.file.id}')">×</button></div>`).join('')}</div>${stackHint(side)}` : ''}
     ${others.length && mcols.length ? `<div class="sub">Joined tables <span style="text-transform:none;font-weight:400">— e.g. addresses: one row per address</span></div>
       ${s.joins.map((j, k) => { const t = ts.find(x => x.id === j.table); return `<div class="join">
         <select onchange="setJoin('${side}',${k},'table',this.value)">${others.map(o => `<option value="${esc(o.id)}" ${o.id === j.table ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
@@ -1083,7 +1117,15 @@ function renderFlow() {
       <td class="num">${fmt(st.open_before)}</td>
       <td class="num ${st.same ? 'click' : ''}" onclick="${st.same ? `fFilter(${st.k}, 'same')` : ''}"><span class="eff-same">${fmt(st.same)}</span></td>
       <td class="num ${st.check ? 'click' : ''}" onclick="${st.check ? `fFilter(${st.k}, 'check')` : ''}"><span class="eff-check">${fmt(st.check)}</span></td>
+      <td class="num" title="${esc(Object.entries(st.missing || {}).filter(([, n]) => n).map(([g, n]) => `${fmt(n)} without ${g}`).join(' · '))}">${st.skipped ? `<span class="muted">${fmt(st.skipped)}</span>` : '0'}</td>
       <td class="num">${fmt(st.open_after)}</td></tr>`).join('');
+  // a step that could use (almost) no record: say why, and what to do
+  const blocked = fl.steps.filter(st => st.groups.length > 1 && st.open_before && st.skipped >= 0.9 * st.open_before);
+  const stackedSide = ['b', 'a'].find(x => (M.meta?.sides[x].main || []).length > 1);
+  const stacked = !!stackedSide;
+  $('f-warn').classList.toggle('hide', !blocked.length);
+  $('f-warn').innerHTML = blocked.map(st => `<b>Step ${st.k + 1} (${esc(st.label)}) could not be used for ${fmt(st.skipped)} of ${fmt(st.open_before)} records</b> — ${Object.entries(st.missing || {}).filter(([, n]) => n).map(([g, n]) => `${fmt(n)} have no ${esc(g)}`).join(', ')}.
+      ${stacked ? ` ${esc(stackedSide === 'a' ? labelA() : labelB())} has ${M.meta.sides[stackedSide].main.length} main tables ticked: their rows are <b>stacked</b>, so the rows of one table have no values from the other. Join the second table instead (section 1 offers it), then run again.` : ' A step with several groups needs a value in every one of them.'}`).join('<br>');
   const stp = fl.steps[M.f.step];
   $('f-filter').textContent = stp ? `Showing: step ${stp.k + 1} (${stp.label}) — ${L[M.f.status]?.label || 'all'}` : M.f.status ? `Showing: ${L[M.f.status].label}` : '';
   $('fh-b').textContent = `${labelB()} record`; $('fh-a').textContent = `${labelA()} record found`;
@@ -1107,11 +1149,12 @@ function renderFlowRows() {
   const L = fl.labels;
   $('f-body').innerHTML = (M.f.rows || []).map(r => {
     const found = r.status === 'same' || r.status === 'check';
-    const cmp = r.groups.filter(g => g.fields.length).map(g => `<div class="cmpline"><span class="gname">${esc(g.name)}</span>${found && g.score != null ? `<span class="gchip ${simClass(g.score)}">${Math.round(g.score)}</span> ` : ''}
-        ${g.fields.map(f => `<span title="${esc(f.b)} / ${esc(f.a)}">${esc(f.vb || '–')}${found ? ` <span class="muted">↔ ${esc(f.va || '–')}</span>${f.sim != null ? ` <span class="gchip ${simClass(f.sim)}">${f.sim}%</span>` : ''}` : ''}</span>`).join(' · ')}</div>`).join('');
+    const shown = g => found ? g.fields : g.fields.filter(f => f.vb);      // not found: only the values the record has
+    const cmp = r.groups.filter(g => shown(g).length).map(g => `<div class="cmpline"><span class="gname">${esc(g.name)}</span>${found && g.score != null ? `<span class="gchip ${simClass(g.score)}">${Math.round(g.score)}</span> ` : ''}
+        ${shown(g).map(f => `<span title="${esc(f.b)} / ${esc(f.a)}">${esc(f.vb || '–')}${found ? ` <span class="muted">↔ ${esc(f.va || '–')}</span>${f.sim != null ? ` <span class="gchip ${simClass(f.sim)}">${f.sim}%</span>` : ''}` : ''}</span>`).join(' · ')}</div>`).join('');
     return `<tr><td><b>${esc(r.b_id)}</b></td>
       <td><span class="st ${{ same: 'found', check: 'similar', none: 'not_found', empty: 'no_data' }[r.status]}">${esc(L[r.status].label)}</span>${r.step_label ? `<div class="muted" style="font-size:.72rem;margin-top:.15rem">step ${r.step + 1}: ${esc(r.step_label)}</div>` : ''}</td>
-      <td>${cmp}</td><td class="num">${r.score != null ? Math.round(r.score) : ''}</td>
+      <td>${cmp || '<span class="muted">no values</span>'}</td><td class="num">${r.score != null ? Math.round(r.score) : ''}</td>
       <td>${r.a_row >= 0 ? `<b>${esc(r.a_id)}</b>` : '<span class="muted">—</span>'}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="muted">No rows.</td></tr>';
   const end = Math.min(M.f.offset + 50, M.f.total);
