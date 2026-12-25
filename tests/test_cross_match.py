@@ -335,6 +335,7 @@ class MatchTests(unittest.TestCase):
         self.assertEqual([(s["label"], s["same"], s["open_after"]) for s in flow["steps"]],
                          [("Tax & IDs", 1, 6), ("Name + Address", 1, 5), ("Name", 1, 4), ("Address", 2, 2)])
         self.assertEqual(flow["counts"], {"same": 5, "check": 0, "none": 2, "empty": 0})
+        self.assertEqual((flow["steps"][1]["skipped"], flow["steps"][1]["missing"]), (1, {"Name": 1, "Address": 0}))   # C7
         rows = {r["b_id"]: r for r in cm.flow_rows(self.cid)["rows"]}
         self.assertEqual((rows["C2"]["step_label"], rows["C2"]["a_id"]), ("Tax & IDs", "0000000003"))
         self.assertEqual((rows["C1"]["step_label"], [g["name"] for g in rows["C1"]["groups"]]), ("Name + Address", ["Name", "Address"]))

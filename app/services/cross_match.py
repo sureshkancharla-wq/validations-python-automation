@@ -1454,14 +1454,26 @@ def flow_summary(meta: dict[str, Any], df: pd.DataFrame) -> dict[str, Any] | Non
     st, step = df["f_st"].to_numpy(), df["f_step"].to_numpy()
     total = len(df)
     open_after = total - int((st == "empty").sum())
+    gindex = {g["name"]: k for k, g in enumerate(last.get("groups") or [])}
+    still_open = st != "empty"
     steps = []
     for k, s in enumerate(flow):
         same = int(((step == k) & (st == "same")).sum())
         check = int(((step == k) & (st == "check")).sum())
+        empty = np.zeros(total, dtype=bool)          # open records the step cannot use: a group of it is empty
+        missing: dict[str, int] = {}
+        for g in s["groups"]:
+            col = f"g{gindex[g]}_st" if g in gindex else None
+            if col in df.columns:
+                no = (df[col] == "no_data").to_numpy() & still_open
+                missing[g] = int(no.sum())
+                empty |= no
         open_before = open_after
         open_after -= same
+        still_open &= ~((step == k) & (st == "same"))
         steps.append({"k": k, "label": step_label(s), "groups": s["groups"], "same": same, "check": check,
-                      "open_before": open_before, "open_after": open_after})
+                      "open_before": open_before, "open_after": open_after, "skipped": int(empty.sum()),
+                      "missing": missing})
     counts = {x: int((st == x).sum()) for x in FLOW_STATUSES}
     return {"steps": steps, "counts": counts, "labels": flow_labels(meta), "total": total}
 
