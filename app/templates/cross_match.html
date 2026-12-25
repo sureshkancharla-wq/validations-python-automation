@@ -204,6 +204,18 @@
     .gintro { margin: 0 0 .6rem; line-height: 1.6; }
     td.fv .vb { display: block; } td.fv .va { display: block; color: var(--text-muted); font-size: .78rem; }
     .rgroup { border: 1px solid var(--border-light); border-radius: var(--radius); padding: .5rem .7rem; margin-bottom: .5rem; }
+    .upbar { margin: .5rem 0; }
+    .upbar .progress-fill.busy { width: 35% !important; transition: none; animation: upslide 1.2s ease-in-out infinite; }
+    @keyframes upslide { from { margin-left: -35%; } to { margin-left: 100%; } }
+    .upbar .progress-text { font-size: .78rem; }
+    .flow-step { display: flex; align-items: center; gap: .5rem; border: 1px solid var(--border-light); border-radius: var(--radius); padding: .4rem .6rem; margin-bottom: .35rem; background: #fafbfc; }
+    .flow-step .n { width: 1.6rem; height: 1.6rem; border-radius: 50%; background: var(--sap-blue); color: #fff; font-weight: 700; font-size: .8rem; display: flex; align-items: center; justify-content: center; flex: none; }
+    .flow-step .g { font-weight: 600; } .flow-step .plus { color: var(--text-muted); }
+    .flow-step .mv { margin-left: auto; display: flex; gap: .2rem; }
+    .flow-arrow { color: var(--text-muted); font-size: .72rem; margin: -.15rem 0 .2rem 1.9rem; }
+    table.funnel td.click { cursor: pointer; text-decoration: underline dotted; }
+    table.funnel tr.on td { background: var(--sap-blue-pale); }
+    .cmpline { font-size: .78rem; line-height: 1.5; } .cmpline .gname { font-weight: 700; margin-right: .3rem; }
   </style>
 </head>
 <body>
@@ -279,6 +291,11 @@
         <div id="rules-groups"></div>
         <div class="actions" style="margin-top:.3rem"><button class="btn btn-ghost btn-sm" onclick="resetRules()" title="Use the levels suggested from the field kinds again">Reset to suggested levels</button></div>
       </div>
+      <div id="flow-box" class="hide" style="margin-top:.9rem">
+        <div class="sub" style="margin-bottom:.3rem">Matching flow <span style="text-transform:none;font-weight:400">— steps run in this order. A step finds a record only when every group in it matches that <b>same</b> record; a record found in a step is settled, the rest go to the next step.</span></div>
+        <div id="flow-steps"></div>
+        <div class="actions" style="gap:.35rem;flex-wrap:wrap;margin-top:.3rem" id="flow-new"></div>
+      </div>
       <details style="margin-top:.6rem"><summary class="muted" style="cursor:pointer">How fields are compared</summary>
         <div class="muted" style="padding:.4rem 0 0 1rem;line-height:1.7">
           <b>name</b>: word by word in any order; legal forms (GmbH, Ltd, Pvt, Inc…) and punctuation ignored; small typos allowed; rare words count most.<br>
@@ -329,6 +346,19 @@
     </div>
     <div class="card-body">
       <div class="tabs" id="res-tabs" role="tablist"></div>
+      <div id="flow-view" class="hide">
+        <p class="gintro" id="f-intro"></p>
+        <div class="stats" id="f-stats"></div>
+        <div class="tbl-wrap" style="max-height:none;margin-bottom:.8rem"><table class="combos funnel"><thead><tr><th>Step</th><th class="num">Open before</th><th class="num">Found</th><th class="num">Similar — check</th><th class="num">Open after</th></tr></thead><tbody id="f-steps"></tbody></table></div>
+        <div class="filters">
+          <input type="search" id="f-q" placeholder="Search (id, name, address…)" oninput="debounce(loadFlowRows, 350)()" style="width:20rem" aria-label="Search the flow" />
+          <select id="f-sort" onchange="M.f.offset=0;loadFlowRows()" aria-label="Sort"><option value="">File order</option><option value="-score">Lowest score first</option><option value="score">Highest score first</option></select>
+          <span class="muted" id="f-filter"></span>
+        </div>
+        <div class="tbl-wrap"><table class="res"><thead><tr><th id="fh-b">Record</th><th>Outcome</th><th>Compared in this step</th><th class="num">Score</th><th id="fh-a">Record found</th></tr></thead><tbody id="f-body"></tbody></table></div>
+        <div class="pager"><span class="muted" id="f-pager"></span>
+          <button class="btn btn-secondary btn-sm" onclick="fPage(-1)">‹ Prev</button><button class="btn btn-secondary btn-sm" onclick="fPage(1)">Next ›</button></div>
+      </div>
       <div id="group-view" class="hide">
         <p class="gintro" id="g-intro"></p>
         <div class="stats" id="g-stats"></div>
@@ -390,7 +420,7 @@
 
 <script>
 let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
-const M = { list: [], meta: null, summary: null, cols: null, status: '', pattern: '', rule: -1, rules: [], rulesDirty: false, ruleDraft: {}, view: 0, g: { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }, offset: 0, limit: 50, open: new Set(), server: null, sel: new Set() };
+const M = { up: {}, flow: [], flowDirty: false, flowDraft: [], f: { step: -1, status: '', offset: 0, rows: [], total: 0 }, list: [], meta: null, summary: null, cols: null, status: '', pattern: '', rule: -1, rules: [], rulesDirty: false, ruleDraft: {}, view: 0, g: { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }, offset: 0, limit: 50, open: new Set(), server: null, sel: new Set() };
 const METHODS = ['name', 'address', 'text', 'exact', 'code', 'number'];
 const ORDER = ['exists', 'new_detail', 'other_record', 'review', 'new'];
 const labelOf = st => M.summary?.labels?.[st]?.label || st;
@@ -447,10 +477,10 @@ async function openComparison(id) {
   localStorage.setItem('matchComparison', id);
   try {
     const body = await api('/match/' + id);
-    M.meta = body.data; M.summary = body.summary; M.rules = body.rules || []; M.rulesDirty = false; M.ruleDraft = {}; M.view = 0; M.g = { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }; M.cols = null; M.status = ''; M.pattern = ''; M.rule = -1; M.offset = 0; M.open.clear();
+    M.meta = body.data; M.summary = body.summary; M.rules = body.rules || []; M.rulesDirty = false; M.ruleDraft = {}; M.flow = body.flow || []; M.flowDirty = false; M.flowDraft = []; M.f = { step: -1, status: '', offset: 0, rows: [], total: 0 }; M.view = 'flow'; M.g = { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }; M.cols = null; M.status = ''; M.pattern = ''; M.rule = -1; M.offset = 0; M.open.clear();
     render();
     loadColumns();
-    if (M.summary) { loadRows(); loadGroupRows(); loadReports(); }
+    if (M.summary) { loadRows(); loadGroupRows(); loadFlowRows(); loadReports(); }
     resumeJob();
   } catch (e) { toast(e.message, 'error'); }
 }
@@ -472,7 +502,7 @@ function renderSide(side) {
       <input value="${esc(s.label)}" onchange="setLabel('${side}', this.value)" aria-label="System name" /></h4>
     <label class="drop" id="drop-${side}">Drop or choose files — txt, csv, tsv, Excel (several at once)
       <input type="file" multiple accept=".txt,.csv,.tsv,.dat,.prn,.xlsx,.xls,.xlsm" class="hide" onchange="upload('${side}', this.files); this.value=''" /></label>
-    <div class="muted hide" id="up-${side}"><span class="spin" style="border-color:#ccd;border-top-color:var(--sap-blue);display:inline-block;vertical-align:middle"></span> Reading files…</div>
+    <div class="upbar ${M.up[side] ? '' : 'hide'}" id="up-${side}" role="progressbar" aria-label="Loading files" aria-valuemin="0" aria-valuemax="100">${upHtml(side)}</div>
     ${ts.length ? `<div class="sub">Tables <span style="text-transform:none;font-weight:400">— tick the main table(s); several ticked are stacked (an export split in parts)</span></div>
     <div class="tables">${ts.map(t => `<div class="trow">
       <input type="checkbox" ${s.main.includes(t.id) ? 'checked' : ''} onchange="toggleMain('${side}','${esc(t.id)}',this.checked)" title="Main table" />
@@ -504,15 +534,62 @@ function wireDrops() {
     d.addEventListener('drop', e => { e.preventDefault(); d.classList.remove('over'); upload(side, e.dataTransfer.files); });
   });
 }
+// ── Loading files, with a bar: bytes sent, then the server reading them ──
+const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+const clock = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+function upHtml(side) {
+  const u = M.up[side]; if (!u) return '';
+  const pct = u.total ? Math.min(100, Math.round(100 * u.sent / u.total)) : 0;
+  const what = u.names.length === 1 ? u.names[0] : `${u.names.length} files`;
+  const msg = u.phase === 'send' ? `Sending ${esc(what)} — ${pct}% (${mb(u.sent)} of ${mb(u.total)})`
+    : `Reading ${esc(what)} — finding columns and rows…`;
+  return `<div class="progress-track"><div class="progress-fill ${u.phase === 'read' ? 'busy' : ''}" style="width:${u.phase === 'send' ? pct : 100}%"></div></div>
+    <div class="progress-text"><span class="muted">${msg}</span><span class="muted">${clock(Date.now() - u.started)}</span></div>`;
+}
+function showUp(side) {
+  const el = $('up-' + side); if (!el) return;
+  el.classList.toggle('hide', !M.up[side]);
+  el.innerHTML = upHtml(side);
+  const u = M.up[side];
+  if (u) el.setAttribute('aria-valuenow', u.phase === 'send' && u.total ? Math.round(100 * u.sent / u.total) : 100);
+}
+function sendFiles(url, fd, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', url);
+    x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+    x.upload.onload = () => onProgress(-1, -1);              // all sent: the server reads the files now
+    x.onload = () => {
+      let body = null;
+      try { body = JSON.parse(x.responseText); } catch (_) { reject(new Error(`server answered HTTP ${x.status}`)); return; }
+      if (x.status < 200 || x.status >= 300 || body.status === 'error') reject(new Error(body.detail || body.message || `HTTP ${x.status}`));
+      else resolve(body);
+    };
+    x.onerror = () => reject(new Error('The files could not be sent: the server is not reachable.'));
+    x.send(fd);
+  });
+}
 async function upload(side, files) {
   if (!files || !files.length) return;
-  const fd = new FormData(); [...files].forEach(f => fd.append('files', f));
-  $('up-' + side).classList.remove('hide');
+  if (M.up[side]) { toast('Files are still loading on this side — wait for them to finish.', 'error'); return; }
+  const list = [...files], fd = new FormData(); list.forEach(f => fd.append('files', f));
+  const total = list.reduce((n, f) => n + f.size, 0);
+  M.up[side] = { phase: 'send', sent: 0, total, names: list.map(f => f.name), started: Date.now() };
+  showUp(side);
+  const tick = setInterval(() => showUp(side), 1000);
   try {
-    const body = await api(`/match/${cid()}/files/${side}`, { method: 'POST', body: fd });
+    const body = await sendFiles(`/match/${cid()}/files/${side}`, fd, (sent, all) => {
+      const u = M.up[side]; if (!u) return;
+      if (sent < 0) u.phase = 'read'; else { u.sent = sent; u.total = all || u.total; }
+      showUp(side);
+    });
     M.meta = body.data; (body.errors || []).forEach(e => toast(e, 'error'));
+    const secs = Math.round((Date.now() - M.up[side].started) / 1000);
+    toast(`${list.length === 1 ? list[0].name : list.length + ' files'} loaded in ${secs} s`, 'success');
+    delete M.up[side];
     render(); loadColumns();
-  } catch (e) { toast(e.message, 'error'); $('up-' + side)?.classList.add('hide'); }
+  } catch (e) { toast(e.message, 'error'); delete M.up[side]; showUp(side); }
+  finally { clearInterval(tick); }
 }
 async function removeFile(side, fid) {
   try { M.meta = (await api(`/match/${cid()}/files/${side}/${fid}`, { method: 'DELETE' })).data; render(); loadColumns(); }
@@ -545,10 +622,12 @@ async function saveSetup(columnsChanged = false) {
     settings: { match: Number($('set-match').value) || m.settings.match, review: Number($('set-review').value) || 0 },
   };
   if (M.rulesDirty) payload.rules = M.rulesDirty === 'reset' ? null : M.rules;
+  if (M.flowDirty) payload.flow = M.flowDirty === 'reset' ? null : M.flow;
   try {
     const body = await api(`/match/${cid()}/setup`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     M.meta = body.data; M.summary = body.summary;
     if (body.rules) { M.rules = body.rules; M.rulesDirty = false; renderRules(); }
+    if (body.flow) { M.flow = body.flow; M.flowDirty = false; renderFlowEditor(); }
     $('map-saved').textContent = 'Saved ✓';
     setTimeout(() => $('map-saved').textContent = '', 1500);
     if (columnsChanged) { render(); loadColumns(); } else renderRunState();
@@ -617,7 +696,7 @@ function renderMap() {
   if (loose.length) html += `<tr class="grp"><td colspan="9"><b>Not grouped yet</b> <span class="muted">— saved fields get a group from their kind</span></td></tr>` + loose.map(({ p, k }) => pairRow(p, k)).join('');
   $('map-body').innerHTML = html;
   $('move-to').innerHTML = '<option value="">put in group…</option>' + gs.map(g => `<option>${esc(g.name)}</option>`).join('') + '<option value="__new">+ new group…</option>';
-  renderRules();
+  renderRules(); renderFlowEditor();
   $('map-empty').textContent = !M.cols ? 'Reading columns…' : !M.meta.mapping.length ? 'No fields yet: add Fields to compare above, click ✦ Suggest map, or click a column below.' : (shown.length ? '' : 'No field matches the search.');
   ['a', 'b'].forEach(side => {
     const used = new Set(M.meta.mapping.map(p => p[side]));
@@ -658,6 +737,8 @@ function renameGroup(gi, name) {
   if (!name || name === old) { renderMap(); return; }
   M.meta.groups = gs.map(g => g.name === old ? { ...g, name } : g).filter((g, i, all) => all.findIndex(x => x.name === g.name) === i);
   M.meta.mapping.forEach(p => { if (p.group === old) p.group = name; });
+  if (M.flow.some(st => st.groups.includes(old))) { M.flow.forEach(st => { st.groups = st.groups.map(g => g === old ? name : g); }); M.flowDirty = true; }
+  if (M.rules.some(r => r.group === old)) { M.rules.forEach(r => { if (r.group === old) r.group = name; }); M.rulesDirty = true; }
   renderMap(); saveSoon();
 }
 function setRole(gi, role) { const gs = groupsList(); gs[gi].role = role; M.meta.groups = gs; saveSoon(); }
@@ -703,6 +784,35 @@ function addRule(g) {
 function removeRule(k) { M.rules.splice(k, 1); rulesChanged(); }
 function setRuleEffect(k, v) { M.rules[k].effect = v; rulesChanged(); }
 function resetRules() { M.rulesDirty = 'reset'; M.ruleDraft = {}; saveSetup(); }
+// ── Matching flow: steps of groups, in order ─────────────────
+function flowGroups() { return groupsList().map(g => g.name).filter(g => M.meta.mapping.some(p => p.group === g && p.a && p.b)); }
+function renderFlowEditor() {
+  const box = $('flow-box'); if (!box || !M.meta) return;
+  const names = flowGroups();
+  box.classList.toggle('hide', !names.length);
+  const steps = M.flow.filter(st => st.groups.every(g => names.includes(g)));
+  $('flow-steps').innerHTML = steps.map((st, i) => { const k = M.flow.indexOf(st); return `<div class="flow-step"><span class="n">${i + 1}</span>
+      ${st.groups.map(g => `<span class="g">${esc(g)}</span>`).join('<span class="plus">+</span>')}
+      <span class="muted" style="font-size:.75rem">${st.groups.length > 1 ? '— all on the same record' : ''}</span>
+      <span class="mv"><button class="x" title="Earlier" onclick="moveStep(${k}, -1)" ${i ? '' : 'disabled'}>▲</button><button class="x" title="Later" onclick="moveStep(${k}, 1)" ${i < steps.length - 1 ? '' : 'disabled'}>▼</button><button class="x" title="Remove step" onclick="removeStep(${k})">×</button></span></div>`
+      + (i < steps.length - 1 ? '<div class="flow-arrow">↓ not found → next step</div>' : ''); }).join('') || '<div class="muted">No step yet — add one below.</div>';
+  M.flowDraft = M.flowDraft.filter(g => names.includes(g));
+  $('flow-new').innerHTML = '<span class="muted">New step:</span>' + names.map(g => `<label class="chip" style="cursor:pointer"><input type="checkbox" ${M.flowDraft.includes(g) ? 'checked' : ''} onchange="draftStep(${jsq(g)}, this.checked)" /> ${esc(g)}</label>`).join('')
+    + `<button class="btn btn-secondary btn-sm" onclick="addStep()" ${M.flowDraft.length ? '' : 'disabled'}>+ Add step</button>
+       <button class="btn btn-ghost btn-sm" onclick="resetFlow()" title="Tax number alone, then name + address, then name, then address">Reset to suggested flow</button>`;
+}
+function draftStep(g, on) { M.flowDraft = on ? [...M.flowDraft, g] : M.flowDraft.filter(x => x !== g); renderFlowEditor(); }
+function flowChanged() { M.flowDirty = true; renderFlowEditor(); saveSoon(); }
+function addStep() {
+  const groups = flowGroups().filter(g => M.flowDraft.includes(g));
+  if (!groups.length) return;
+  if (M.flow.some(st => [...st.groups].sort().join('|') === [...groups].sort().join('|'))) { toast('That step is already in the flow.', 'error'); return; }
+  if (M.flow.length >= 8) { toast('At most 8 steps.', 'error'); return; }
+  M.flow.push({ groups }); M.flowDraft = []; flowChanged();
+}
+function moveStep(k, d) { const j = k + d; if (j < 0 || j >= M.flow.length) return; [M.flow[k], M.flow[j]] = [M.flow[j], M.flow[k]]; flowChanged(); }
+function removeStep(k) { M.flow.splice(k, 1); flowChanged(); }
+function resetFlow() { M.flowDirty = 'reset'; M.flowDraft = []; saveSetup(); }
 // fields to compare = the fields of each side in the map
 function compareFields(side) { return [...new Set(M.meta.mapping.map(p => p[side]).filter(Boolean))]; }
 async function addCompare(side, names) {
@@ -883,7 +993,7 @@ async function followJob(job, server, resumed = false) {
       if (st.report?.state === 'saving') { followReport(job, forCid); }
       else localStorage.removeItem('matchJob:' + forCid);
       if (!resumed || true) toast('Match finished', 'success');
-      loadRows(); loadGroupRows(); loadReports();
+      loadRows(); loadGroupRows(); loadFlowRows(); loadReports();
       break;
     }
     await new Promise(r => setTimeout(r, 1000));
@@ -939,16 +1049,75 @@ function renderResults() {
 function byGroup() { return M.summary?.by_group || []; }
 function lowerName(n) { return /[A-Z]/.test(n.slice(1)) ? n : n.toLowerCase(); }
 function renderTabs() {
-  const bg = byGroup();
-  if (M.view !== 'all' && !bg[M.view]) M.view = bg.length ? 0 : 'all';
+  const bg = byGroup(), fl = M.summary.flow;
+  if (M.view === 'flow' && !fl) M.view = bg.length ? 0 : 'all';
+  if (M.view !== 'all' && M.view !== 'flow' && !bg[M.view]) M.view = fl ? 'flow' : bg.length ? 0 : 'all';
   const all = Object.values(M.summary.counts).reduce((a, b) => a + b, 0) || 1;
-  $('res-tabs').innerHTML = bg.map((g, k) => `<button role="tab" class="${M.view === k ? 'on' : ''}" onclick="setView(${k})">${esc(g.name)} <span class="muted">${Math.round(100 * g.counts.found / all)}% found</span></button>`).join('')
+  $('res-tabs').innerHTML = (fl ? `<button role="tab" class="${M.view === 'flow' ? 'on' : ''}" onclick="setView('flow')">Matching flow <span class="muted">${Math.round(100 * fl.counts.same / all)}% found</span></button>` : '') + bg.map((g, k) => `<button role="tab" class="${M.view === k ? 'on' : ''}" onclick="setView(${k})">${esc(g.name)} <span class="muted">${Math.round(100 * g.counts.found / all)}% found</span></button>`).join('')
     + `<button role="tab" class="${M.view === 'all' ? 'on' : ''}" onclick="setView('all')">What to load <span class="muted">groups together</span></button>`;
-  $('group-view').classList.toggle('hide', M.view === 'all');
+  $('flow-view').classList.toggle('hide', M.view !== 'flow');
+  $('group-view').classList.toggle('hide', M.view === 'all' || M.view === 'flow');
   $('overall-view').classList.toggle('hide', M.view !== 'all');
-  if (M.view !== 'all') renderGroup();
+  if (M.view === 'flow') renderFlow(); else if (M.view !== 'all') renderGroup();
 }
-function setView(v) { M.view = v; M.g = { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }; renderTabs(); if (v !== 'all') loadGroupRows(); else loadRows(); }
+function setView(v) {
+  M.view = v; M.g = { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }; M.f = { step: -1, status: '', offset: 0, rows: [], total: 0 };
+  renderTabs(); if (v === 'flow') loadFlowRows(); else if (v !== 'all') loadGroupRows(); else loadRows();
+}
+
+// ── Matching flow results ───────────────────────────────────
+function fFilter(step, status) {
+  const same = M.f.step === step && M.f.status === status;
+  Object.assign(M.f, same ? { step: -1, status: '' } : { step, status }, { offset: 0 });
+  renderFlow(); loadFlowRows();
+}
+function renderFlow() {
+  const fl = M.summary?.flow; if (!fl) return;
+  const pct = n => Math.round(100 * n / (fl.total || 1)) + '%', L = fl.labels;
+  $('f-intro').innerHTML = `Each ${esc(labelB())} record goes through the steps in order. A step finds a record of ${esc(labelA())} only when <b>every group of the step matches that same record</b>; once found, the record is settled and later steps do not look at it.
+    <span class="muted">Change the steps under “Matching flow” in the field map, then run again.</span>`;
+  $('f-stats').innerHTML = ['same', 'check', 'none', 'empty'].map(x => `<div class="stat ${{ same: 'found', check: 'similar', none: 'not_found', empty: 'no_data' }[x]} ${M.f.status === x && M.f.step === -1 ? 'on' : ''}" onclick="fFilter(-1, '${x}')" title="${esc(L[x].action)}">
+      <b>${fmt(fl.counts[x])}</b><span>${esc(L[x].label)} · ${pct(fl.counts[x])}</span><span style="display:block;font-size:.7rem">${esc(L[x].action)}</span></div>`).join('');
+  $('f-steps').innerHTML = fl.steps.map(st => `<tr class="${M.f.step === st.k ? 'on' : ''}">
+      <td><b>${st.k + 1}.</b> ${st.groups.map(esc).join(' <span class="muted">+</span> ')}${st.groups.length > 1 ? ' <span class="muted" style="font-size:.72rem">same record</span>' : ''}</td>
+      <td class="num">${fmt(st.open_before)}</td>
+      <td class="num ${st.same ? 'click' : ''}" onclick="${st.same ? `fFilter(${st.k}, 'same')` : ''}"><span class="eff-same">${fmt(st.same)}</span></td>
+      <td class="num ${st.check ? 'click' : ''}" onclick="${st.check ? `fFilter(${st.k}, 'check')` : ''}"><span class="eff-check">${fmt(st.check)}</span></td>
+      <td class="num">${fmt(st.open_after)}</td></tr>`).join('');
+  const stp = fl.steps[M.f.step];
+  $('f-filter').textContent = stp ? `Showing: step ${stp.k + 1} (${stp.label}) — ${L[M.f.status]?.label || 'all'}` : M.f.status ? `Showing: ${L[M.f.status].label}` : '';
+  $('fh-b').textContent = `${labelB()} record`; $('fh-a').textContent = `${labelA()} record found`;
+}
+async function loadFlowRows() {
+  if (!cid() || !M.summary?.flow) return;
+  const q = $('f-q').value.trim();
+  const url = `/match/${cid()}/flow/rows?step=${M.f.step}&status=${M.f.status}&q=${encodeURIComponent(q)}&offset=${M.f.offset}&limit=50&sort=${$('f-sort').value}`;
+  const seq = M.fSeq = (M.fSeq || 0) + 1;
+  $('f-pager').textContent = 'Loading…';
+  try {
+    const d = (await api(url)).data;
+    if (seq !== M.fSeq) return;
+    M.f.rows = d.rows; M.f.total = d.total;
+    if (d.error) toast(d.error, 'error');
+    renderFlowRows();
+  } catch (e) { toast(e.message, 'error'); }
+}
+function renderFlowRows() {
+  const fl = M.summary?.flow; if (!fl) return;
+  const L = fl.labels;
+  $('f-body').innerHTML = (M.f.rows || []).map(r => {
+    const found = r.status === 'same' || r.status === 'check';
+    const cmp = r.groups.filter(g => g.fields.length).map(g => `<div class="cmpline"><span class="gname">${esc(g.name)}</span>${found && g.score != null ? `<span class="gchip ${simClass(g.score)}">${Math.round(g.score)}</span> ` : ''}
+        ${g.fields.map(f => `<span title="${esc(f.b)} / ${esc(f.a)}">${esc(f.vb || '–')}${found ? ` <span class="muted">↔ ${esc(f.va || '–')}</span>${f.sim != null ? ` <span class="gchip ${simClass(f.sim)}">${f.sim}%</span>` : ''}` : ''}</span>`).join(' · ')}</div>`).join('');
+    return `<tr><td><b>${esc(r.b_id)}</b></td>
+      <td><span class="st ${{ same: 'found', check: 'similar', none: 'not_found', empty: 'no_data' }[r.status]}">${esc(L[r.status].label)}</span>${r.step_label ? `<div class="muted" style="font-size:.72rem;margin-top:.15rem">step ${r.step + 1}: ${esc(r.step_label)}</div>` : ''}</td>
+      <td>${cmp}</td><td class="num">${r.score != null ? Math.round(r.score) : ''}</td>
+      <td>${r.a_row >= 0 ? `<b>${esc(r.a_id)}</b>` : '<span class="muted">—</span>'}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="muted">No rows.</td></tr>';
+  const end = Math.min(M.f.offset + 50, M.f.total);
+  $('f-pager').textContent = M.f.total ? `${fmt(M.f.offset + 1)}–${fmt(end)} of ${fmt(M.f.total)}` : '';
+}
+function fPage(d) { const n = M.f.offset + d * 50; if (n < 0 || n >= M.f.total) return; M.f.offset = n; loadFlowRows(); }
 function gFilter(status, level, repeated) {
   const same = M.g.status === status && M.g.level === level && M.g.repeated === repeated;
   Object.assign(M.g, same ? { status: '', level: -1, repeated: false } : { status, level, repeated }, { offset: 0 });

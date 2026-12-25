@@ -935,6 +935,52 @@ def _rule_rank(rule: dict[str, Any], k: int) -> tuple[int, int, int]:
     return EFFECTS.index(rule["effect"]), -len(rule["fields"]), k
 
 
+MAX_STEPS = 8
+
+
+def _complete_groups(meta: dict[str, Any]) -> list[str]:
+    """Groups that have at least one field pair with both sides chosen, in their order."""
+    used = {pair_group(m) for m in meta.get("mapping") or [] if m.get("a") and m.get("b")}
+    return [g["name"] for g in groups_of(meta) if g["name"] in used]
+
+
+def default_flow(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """The matching flow suggested from the groups, strongest proof first, as SAP's duplicate check weighs it:
+    a tax number or old account number alone; then name and address together on the same record; then the name
+    alone; then the address alone (the same address under another name). Contact groups are left to the user."""
+    names = _complete_groups(meta)
+    mapping = [m for m in meta.get("mapping") or [] if m.get("a") and m.get("b")]
+    keyed = [g for g in names if any(m.get("key") and pair_group(m) == g for m in mapping)]
+    role = {g["name"]: g["role"] for g in groups_of(meta)}
+    record = [g for g in names if g not in keyed and role.get(g) == "record" and g != "Contact"]
+    detail = [g for g in names if g not in keyed and role.get(g) == "detail"]
+    steps = [[g] for g in keyed]
+    if record and detail:
+        steps.append([record[0], detail[0]])
+    steps += [[g] for g in record] + [[g] for g in detail]
+    if not steps:
+        steps = [[g] for g in names]
+    return [{"groups": g} for g in steps][:MAX_STEPS]
+
+
+def flow_of(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """The steps of the matching flow: as saved, else the suggested ones. Groups no longer compared are dropped."""
+    names = _complete_groups(meta)
+    steps = meta.get("flow") if isinstance(meta.get("flow"), list) else default_flow(meta)
+    out, seen = [], set()
+    for st in steps:
+        groups = [g for g in dict.fromkeys(st.get("groups") or []) if g in names]
+        key = tuple(sorted(groups))
+        if groups and key not in seen:
+            seen.add(key)
+            out.append({"groups": groups})
+    return out[:MAX_STEPS]
+
+
+def step_label(step: dict[str, Any]) -> str:
+    return " + ".join(step["groups"])
+
+
 def classify_one(rec: float | None, det: float | None, has_detail: bool, hi: float, lo: float) -> str:
     rec = rec or 0.0
     if rec >= hi:
@@ -1043,6 +1089,20 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     has_ladder = [any(rg == g for rg in rule_group) for g in range(len(groups))]
     country = [[i for i in f if _pair_kind(mapping[i]) == "country"] for f in members]   # must be the same
     same_value = hi / 100.0
+    flow = flow_of({**meta, "mapping": mapping})
+    flow_groups = [[gindex[g] for g in st["groups"] if g in gindex] for st in flow]
+
+    def gstat(g: int, sc: float | None, lv: int, conflict: bool) -> str:
+        """found / similar / not_found of one group for one pair of rows."""
+        if sc is None or conflict:               # nothing to compare, or another country: not the same
+            return "not_found"
+        if lv >= 0 and effect[lv] == "same":
+            return "found"
+        if lv >= 0 and effect[lv] == "check":
+            return "similar"
+        if has_ladder[g]:
+            return "similar" if sc >= hi else "not_found"
+        return "found" if sc >= hi else "similar" if sc >= lo else "not_found"
 
     n, ng = len(b), len(groups)
     out_mask = np.zeros(n, dtype=np.int64)
@@ -1058,11 +1118,19 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     out_gs = np.full((n, ng), np.nan)
     out_gl = np.full((n, ng), -1, dtype=np.int64)
     out_gst = np.full((n, ng), "not_found", dtype=object)
+    out_fstep = np.full(n, -1, dtype=np.int64)          # matching flow: the step that settled the record
+    out_fst = np.full(n, "none", dtype=object)
+    out_fa = np.full(n, -1, dtype=np.int64)
+    out_fscore = np.full(n, np.nan)
+    out_fg = np.full((n, ng), np.nan)
     for g, f in enumerate(members):
         empty = np.ones(n, dtype=bool)
         for i in f:
             empty &= (b_norm[i] == "").to_numpy()
         out_gst[empty, g] = "no_data"
+    for br in range(n):                                  # no step can be used: a group of every step is empty
+        if flow_groups and not any(fg and all(out_gst[br, g] != "no_data" for g in fg) for fg in flow_groups):
+            out_fst[br] = "empty"
     step = max(1, n // 100)
     started = time.monotonic()
     per_group = _CANDIDATES if ng == 1 else max(4, _CANDIDATES - 1)
@@ -1086,6 +1154,7 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
         mask = 0
         second = 0.0
         gbest: list[Any] = [None] * ng
+        f_same = f_check = None                  # (step, -score, candidate, group scores)
         for ar in cands:
             ev = evaluate(br, ar, found.get(ar))
             sims = ev[5]
@@ -1104,6 +1173,23 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
                         best_rule = (strict, ar, ev, k)
                     if effect[k] == "same" and (best_decider is None or strict > best_decider[0]):
                         best_decider = (strict, ar, ev, k)
+            if flow_groups:
+                cst = [gstat(g, ev[3][g], level[g], other_country[g]) for g in range(ng)]
+                for k, fg in enumerate(flow_groups):
+                    if not fg or any(out_gst[br, g] == "no_data" for g in fg):
+                        continue                 # a group of the step has no value in this record
+                    if f_same is not None and k > f_same[0]:
+                        break
+                    sts = [cst[g] for g in fg]
+                    if "not_found" in sts:
+                        continue
+                    mean = float(np.mean([ev[3][g] for g in fg]))
+                    cand = (k, -mean, ar, list(ev[3]))
+                    if all(x == "found" for x in sts):
+                        if f_same is None or cand[:2] < f_same[:2]:
+                            f_same = cand
+                    elif f_check is None or cand[:2] < f_check[:2]:
+                        f_check = cand
             for g in range(ng):
                 sc = ev[3][g]
                 if sc is None:
@@ -1125,16 +1211,12 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
                 continue
             key, gar, sc, lv = gbest[g]
             out_ga[br, g], out_gs[br, g], out_gl[br, g] = gar, sc, lv
-            if not key[-2]:                       # only found in another country: not the same
-                out_gst[br, g] = "not_found"
-            elif lv >= 0 and effect[lv] == "same":
-                out_gst[br, g] = "found"
-            elif lv >= 0 and effect[lv] == "check":
-                out_gst[br, g] = "similar"
-            elif has_ladder[g]:
-                out_gst[br, g] = "similar" if sc >= hi else "not_found"
-            else:
-                out_gst[br, g] = "found" if sc >= hi else "similar" if sc >= lo else "not_found"
+            out_gst[br, g] = gstat(g, sc, lv, not key[-2])
+        settled = f_same or f_check               # the first step where all its groups are the same, else similar
+        if settled is not None:
+            k, neg, far, fscores = settled
+            out_fstep[br], out_fst[br], out_fa[br], out_fscore[br] = k, "same" if f_same else "check", far, -neg
+            out_fg[br] = [np.nan if x is None else x for x in fscores]
         if best is None:
             continue
         ar, (combined, rec, det, scores, notes, _sims) = best
@@ -1189,6 +1271,10 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
         result[f"g{g}_a"], result[f"g{g}_best"] = out_ga[:, g], out_gs[:, g].round(1)
         result[f"g{g}_lvl"], result[f"g{g}_st"] = out_gl[:, g], out_gst[:, g]
         result[f"g{g}_dup"] = repeats.to_numpy()
+    result["f_step"], result["f_st"], result["f_a"] = out_fstep, out_fst, out_fa
+    result["f_score"] = out_fscore.round(1)
+    for g in range(ng):
+        result[f"f_g{g}"] = out_fg[:, g].round(1)
     hits = result.loc[result["status"].isin(["exists", "new_detail"]), "a_row"].value_counts()
     result["a_hits"] = result["a_row"].map(hits).fillna(0).astype(int)
     result.to_pickle(_dir(cid) / "result.pkl")
@@ -1201,7 +1287,7 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
                                                      key=lambda ba: field_rank(*ba)),
                                     "country": [mapping[i]["b"] for i in country[k]]}
                                    for k, (g, r) in enumerate(zip(groups, roles))],
-                        "rules": rules,
+                        "rules": rules, "flow": flow,
                         "setup": _run_key(meta), "settings": settings,
                         "seconds": round(time.monotonic() - started, 1)}
     save_meta(meta)
@@ -1213,7 +1299,7 @@ def _run_key(meta: dict[str, Any]) -> str:
     groups = groups_of(meta)
     return json.dumps([_setup_key(meta["sides"]["a"]), _setup_key(meta["sides"]["b"]),
                        [{k: v for k, v in m.items() if k not in ("why", "confidence")} for m in meta["mapping"]],
-                       groups, rules_of(meta), meta.get("settings")], sort_keys=True)
+                       groups, rules_of(meta), flow_of(meta), meta.get("settings")], sort_keys=True)
 
 
 # ── Results ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1285,6 +1371,7 @@ def summary(cid: str) -> dict[str, Any] | None:
         "patterns": [{"pattern": p, "final": f, "count": int(c)} for p, f, c in patterns.itertuples(index=False)],
         "rules": rule_counts(meta, df),
         "by_group": group_summary(meta, df),
+        "flow": flow_summary(meta, df),
         "decided": int((df["decision"] != "").sum()),
         "shared_a": int((df["a_hits"] > 1).sum()),
         "stale": (meta.get("last_run") or {}).get("setup") != _run_key(meta),
@@ -1342,6 +1429,84 @@ def group_summary(meta: dict[str, Any], df: pd.DataFrame) -> list[dict[str, Any]
             "shared_a": int(df.loc[df[f"g{g}_st"] == "found", f"g{g}_a"].duplicated(keep=False).sum()),
         })
     return out
+
+
+FLOW_STATUSES = ("same", "check", "none", "empty")
+
+
+def flow_labels(meta: dict[str, Any]) -> dict[str, dict[str, str]]:
+    la, lb = meta["sides"]["a"]["label"], meta["sides"]["b"]["label"]
+    return {
+        "same": {"label": f"Found in {la}", "action": "Already there (see the step that found it): do not load it again."},
+        "check": {"label": "Similar — check", "action": "Every group of a step is similar: decide by hand."},
+        "none": {"label": f"No match in {la}", "action": "No step found it: new."},
+        "empty": {"label": "Nothing to compare", "action": f"A group of every step is empty in {lb}."},
+    }
+
+
+def flow_summary(meta: dict[str, Any], df: pd.DataFrame) -> dict[str, Any] | None:
+    """The matching flow as a funnel: per step how many records it settled (same) or sent for a check, and how
+    many were still open after it."""
+    last = meta.get("last_run") or {}
+    flow = last.get("flow")
+    if not flow or "f_st" not in df.columns:
+        return None
+    st, step = df["f_st"].to_numpy(), df["f_step"].to_numpy()
+    total = len(df)
+    open_after = total - int((st == "empty").sum())
+    steps = []
+    for k, s in enumerate(flow):
+        same = int(((step == k) & (st == "same")).sum())
+        check = int(((step == k) & (st == "check")).sum())
+        open_before = open_after
+        open_after -= same
+        steps.append({"k": k, "label": step_label(s), "groups": s["groups"], "same": same, "check": check,
+                      "open_before": open_before, "open_after": open_after})
+    counts = {x: int((st == x).sum()) for x in FLOW_STATUSES}
+    return {"steps": steps, "counts": counts, "labels": flow_labels(meta), "total": total}
+
+
+def flow_rows(cid: str, step: int = -1, status: str = "", q: str = "", offset: int = 0, limit: int = 50,
+              sort: str = "") -> dict[str, Any]:
+    """Rows of the matching flow: the step that settled each record, the record found and the fields of the
+    step's groups (all compared groups for records no step found)."""
+    meta = get(cid)
+    df = result(cid)
+    last = meta.get("last_run") or {}
+    if df is None or "f_st" not in df.columns or not last.get("flow"):
+        return {"total": 0, "rows": [], "error": "Run the match again to see the matching flow."}
+    a, b = dataset(cid, meta, "a"), dataset(cid, meta, "b")
+    if len(b) != len(df):
+        return {"total": 0, "rows": [], "error": "The files changed since the last run: run the match again."}
+    flow, groups = last["flow"], last.get("groups") or []
+    view = df
+    if step >= 0:
+        view = view[view["f_step"] == step]
+    if status:
+        view = view[view["f_st"] == status]
+    if q.strip():
+        view = view[_search_hit(meta, b, q)[view["b_row"].to_numpy()]]
+    if sort in ("score", "-score"):
+        view = view.sort_values("f_score", ascending=sort == "-score", kind="stable", na_position="last")
+    total = len(view)
+    records = view.iloc[offset: offset + limit].to_dict("records")
+    fields = _pairs_fields(meta, a, b, [(int(r["b_row"]), int(r["f_a"])) for r in records], _word_tables(cid))
+    out = []
+    for r, fs in zip(records, fields):
+        k, ar = int(r["f_step"]), int(r["f_a"])
+        names = flow[k]["groups"] if 0 <= k < len(flow) else [g["name"] for g in groups]
+        out.append({
+            "b_row": int(r["b_row"]), "a_row": ar, "status": r["f_st"], "step": k,
+            "step_label": step_label(flow[k]) if 0 <= k < len(flow) else "", "score": _clean(r["f_score"]),
+            "final": r["final"],
+            "b_id": _id_text(b, meta["sides"]["b"]["id_cols"], np.array([int(r["b_row"])]))[0],
+            "a_id": _id_text(a, meta["sides"]["a"]["id_cols"], np.array([ar]))[0] if ar >= 0 else "",
+            "groups": [{"name": g["name"], "score": _clean(r.get(f"f_g{gi}")),
+                        "fields": sorted((dict(f) for f in fs if f["group"] == g["name"]),
+                                         key=lambda f: field_rank(f["b"], f["a"]))}
+                       for gi, g in enumerate(groups) if g["name"] in names],
+        })
+    return {"total": total, "rows": out}
 
 
 def _search_hit(meta: dict[str, Any], b: pd.DataFrame, q: str) -> np.ndarray:
