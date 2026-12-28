@@ -20,7 +20,10 @@ DATABASE_URL = os.getenv(
     "postgresql://postgres:viru@localhost:5432/dhg",
 )
 
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # 200 MB
+MAX_UPLOAD_BYTES = os.getenv(
+    "MAX_UPLOAD_BYTES",
+    200,
+) * 1024 * 1024  # 200 MB
 
 ALLOWED_EXTENSIONS = {".xlsx", ".xls"}
 
