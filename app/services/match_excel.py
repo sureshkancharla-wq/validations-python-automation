@@ -21,7 +21,6 @@ import time
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import xlsxwriter
 
 from app.services import cross_match as cm
@@ -39,6 +38,14 @@ def _text(v: Any) -> Any:
     if isinstance(v, str) and len(v) > _MAX_TEXT:
         return v[:_MAX_TEXT]
     return v
+
+
+def _texts(memo: dict, df, side: str, column: str) -> list[str] | None:
+    """A column as text, made once per report."""
+    key = ("text", side, column)
+    if key not in memo:
+        memo[key] = cm._as_text(df[column]) if column in df.columns else None
+    return memo[key]
 
 
 def build(cid: str) -> bytes:
@@ -59,7 +66,8 @@ def build(cid: str) -> bytes:
     groups = last.get("groups") or [{"name": g["name"], "role": g["role"]} for g in cm.groups_of(meta)]
     mapping = [m for m in meta["mapping"] if m.get("a") and m.get("b")]
     members = {g["name"]: [k for k, m in enumerate(mapping) if cm.pair_group(m) == g["name"]] for g in groups}
-    sims = cm.field_similarities(meta, a, b, res)
+    memo: dict = {}                              # columns as text and normalized, shared by every sheet
+    sims = cm.field_similarities(meta, a, b, res, memo)
     a_rows = res["a_row"].to_numpy()
     has_a = a_rows >= 0
     a_id = np.array([""] * len(res), dtype=object)
@@ -249,11 +257,11 @@ def build(cid: str) -> bytes:
 
     # ── Matching flow ──
     if flow:
-        _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo)
+        _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo, memo)
 
     # ── One sheet per group ──
     for gs in by_group:
-        _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo)
+        _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo, memo)
 
     # ── One sheet per outcome ──
     for s in _SHEET_ORDER:
@@ -265,7 +273,7 @@ def build(cid: str) -> bytes:
         if s == "review":
             rows = rows[np.argsort(-res["score"].to_numpy()[rows], kind="stable")]
         _outcome_sheet(book, f, _sheet_name(s, names), names[s], res, rows, groups, members, mapping, sims,
-                       a, b, a_id, b_id, la, lb, hi, lo)
+                       a, b, a_id, b_id, la, lb, hi, lo, memo)
 
     # ── Load file ──
     load = cm.load_frame(cid)
@@ -313,7 +321,7 @@ def _sheet_name(status: str, names: dict[str, dict[str, str]]) -> str:
         .replace("[", "(").replace("]", ")").replace(":", "-")
 
 
-def _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo) -> None:
+def _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo, memo) -> None:
     ws = book.add_worksheet("Matching flow")
     ws.freeze_panes(3, 1)
     ws.write(0, 0, f"Matching flow — every {lb} record with the step that settled it and the {la} record found. "
@@ -346,13 +354,13 @@ def _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo) -
     rows = sorted(range(len(res)), key=lambda j: (step[j] if step[j] >= 0 else 99, order.get(st[j], 9)))
     pair = res[["b_row"]].copy()
     pair["a_row"] = fa
-    sims = cm.field_similarities(meta, a, b, pair)
+    sims = cm.field_similarities(meta, a, b, pair, memo)
     has = fa >= 0
     a_id = np.array([""] * len(res), dtype=object)
     a_id[has] = cm._id_text(a, meta["sides"]["a"]["id_cols"], fa[has])
     used = {k for _g, k in layout if k is not None}
-    a_vals = {k: cm._as_text(a[mapping[k]["a"]]) if mapping[k]["a"] in a.columns else None for k in used}
-    b_vals = {k: cm._as_text(b[mapping[k]["b"]]) if mapping[k]["b"] in b.columns else None for k in used}
+    a_vals = {k: _texts(memo, a, "a", mapping[k]["a"]) for k in used}
+    b_vals = {k: _texts(memo, b, "b", mapping[k]["b"]) for k in used}
     gsc = [res[f"f_g{gi}"].to_numpy() if f"f_g{gi}" in res.columns else np.full(len(res), np.nan) for gi in range(len(groups))]
     b_rows = res["b_row"].to_numpy()
     labels, steps = flow["labels"], flow["steps"]
@@ -406,7 +414,7 @@ def _safe(title: str) -> str:
     return title[:31]
 
 
-def _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo) -> None:
+def _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo, memo) -> None:
     g = gs["index"]
     ws = book.add_worksheet(_group_sheet_name(gs["name"]))
     ws.freeze_panes(2, 1)
@@ -431,12 +439,12 @@ def _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo) ->
                                                   -(best[j] if best[j] == best[j] else -1)))
     pair = res[["b_row"]].copy()
     pair["a_row"] = ga
-    sims = cm.field_similarities(meta, a, b, pair)
+    sims = cm.field_similarities(meta, a, b, pair, memo)
     has = ga >= 0
     a_id = np.array([""] * len(res), dtype=object)
     a_id[has] = cm._id_text(a, meta["sides"]["a"]["id_cols"], ga[has])
-    a_vals = {k: cm._as_text(a[mapping[k]["a"]]) if mapping[k]["a"] in a.columns else None for k in ks}
-    b_vals = {k: cm._as_text(b[mapping[k]["b"]]) if mapping[k]["b"] in b.columns else None for k in ks}
+    a_vals = {k: _texts(memo, a, "a", mapping[k]["a"]) for k in ks}
+    b_vals = {k: _texts(memo, b, "b", mapping[k]["b"]) for k in ks}
     b_rows = res["b_row"].to_numpy()
     labels = gs["labels"]
     r = 2
@@ -471,7 +479,7 @@ def _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo) ->
 
 
 def _outcome_sheet(book, f, title, name, res, rows, groups, members, mapping, sims, a, b, a_id, b_id,
-                   la, lb, hi, lo) -> None:
+                   la, lb, hi, lo, memo) -> None:
     ws = book.add_worksheet(title)
     ws.freeze_panes(3, 3)
     ws.write(0, 0, f"{name['label']} — {len(rows):,} records. {name['means']} {name['action']}", f.sheet_title)
@@ -510,8 +518,8 @@ def _outcome_sheet(book, f, title, name, res, rows, groups, members, mapping, si
         ws.set_column(c, c, w)
     last_col = col - 1
 
-    a_vals = {k: (cm._as_text(a[m["a"]]) if m["a"] in a.columns else None) for k, m in enumerate(mapping)}
-    b_vals = {k: (cm._as_text(b[m["b"]]) if m["b"] in b.columns else None) for k, m in enumerate(mapping)}
+    a_vals = {k: _texts(memo, a, "a", m["a"]) for k, m in enumerate(mapping)}
+    b_vals = {k: _texts(memo, b, "b", m["b"]) for k, m in enumerate(mapping)}
     scores, patterns, reasons = res["score"].to_numpy(), res["pattern"].to_numpy(), res["reason"].to_numpy()
     decisions = res["decision"].to_numpy()
     rule_names = res["matched_on"].to_numpy()

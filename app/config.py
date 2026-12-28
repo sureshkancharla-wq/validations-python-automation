@@ -13,7 +13,6 @@ UPLOAD_DIR = DATA_DIR / "uploads"
 UPLOAD_CHUNK_DIR = BASE_DIR / ".upload_chunks"
 OUTPUT_DIR = DATA_DIR / "outputs"
 METADATA_FILE = DATA_DIR / "metadata_store.json"
-RULES_STORE_FILE = DATA_DIR / "rules_store.json"
 
 # PostgreSQL connection URL for SAP Rules (loaded from .env)
 DATABASE_URL = os.getenv(
@@ -38,12 +37,6 @@ DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 
 # Threshold for switching from pandas to pyspark (total rows across all sheets)
 PYSPARK_ROW_THRESHOLD = 500_000
-
-# Chunk size for pandas chunked reading
-CHUNK_SIZE = 50_000
-
-# Max records returned in JSON response
-MAX_JSON_RECORDS = 100
 
 # Pagination defaults
 DEFAULT_PAGE_SIZE = 50

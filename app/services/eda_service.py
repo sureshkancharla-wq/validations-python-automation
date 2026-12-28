@@ -623,13 +623,6 @@ def sheet_prompt_block(s: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def build_prompt_context(profile: dict[str, Any], sheet_names: list[str] | None = None) -> str:
-    """Compact, LLM-ready text summary of the profile (optionally limited to some sheets)."""
-    sheets = [s for s in profile["sheets"] if not sheet_names or s["name"] in sheet_names]
-    text = "\n\n".join([prompt_header(profile), *(sheet_prompt_block(s) for s in sheets)])
-    return truncate_context(text)
-
-
 def truncate_context(text: str) -> str:
     if len(text) > PROMPT_CHAR_LIMIT:
         text = text[:PROMPT_CHAR_LIMIT].rsplit("\n", 1)[0] + "\n… (profile truncated — select fewer sheets for full detail)"

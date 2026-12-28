@@ -28,7 +28,6 @@ PGLOAD_DIR = UPLOAD_DIR / "pgload"
 PGLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 LOAD_MODES = ("recreate", "truncate", "append")
-DEFAULT_SCHEMA = "excel_import"
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 _TYPE = re.compile(
     r"^(TEXT|VARCHAR\(\d{1,5}\)|SMALLINT|INTEGER|BIGINT|NUMERIC(\(\d{1,2},\s?\d{1,2}\))?|"

@@ -1140,7 +1140,7 @@ def _extract_excel_metadata(content: bytes | BinaryIO) -> dict[str, Any]:
 
             # Check a few data rows for cell coloring patterns
             row_colors: dict[str, set] = {}
-            for row_idx, row in enumerate(ws.iter_rows(min_row=2, max_row=_FORMAT_ROWS), start=2):
+            for row in ws.iter_rows(min_row=2, max_row=_FORMAT_ROWS):
                 for cell in row:
                     if cell.fill and cell.fill.fgColor:
                         lbl = _resolve_color(cell.fill.fgColor)
