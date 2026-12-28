@@ -24,12 +24,12 @@ from __future__ import annotations
 import csv
 import io
 import json
+import heapq
 import math
 import re
 import shutil
 import threading
 import time
-import unicodedata
 import uuid
 from collections import OrderedDict
 from difflib import SequenceMatcher
@@ -518,6 +518,9 @@ def _word_sim(x: str, y: str) -> float:
         return 1.0
     if x.isdigit() or y.isdigit() or abs(len(x) - len(y)) > 2 or min(len(x), len(y)) < 3:
         return 0.0
+    # letters in common bound the ratio from above (difflib's quick_ratio): most pairs stop here, cheaply
+    if 2 * sum(min(x.count(c), y.count(c)) for c in set(x)) < 0.8 * (len(x) + len(y)):
+        return 0.0
     r = SequenceMatcher(None, x, y, autojunk=False).ratio()
     return r if r >= 0.8 else 0.0
 
@@ -771,6 +774,9 @@ def _tokens(norm: list[pd.Series], methods: list[str]) -> list[list[str]]:
     return rows
 
 
+_SMALL_TALLY = 64
+
+
 class _Finder:
     """Finds the A rows that share rare words or values with a B row, for the fields of one group."""
 
@@ -794,7 +800,14 @@ class _Finder:
         if not toks:
             return []
         arrays = [self.postings[t] for t in toks]
-        weights = np.repeat([1.0 / np.log2(1 + self.df[t]) + 0.1 for t in toks], [len(x) for x in arrays])
+        ws = [1.0 / math.log2(1 + self.df[t]) + 0.1 for t in toks]
+        if sum(len(x) for x in arrays) <= _SMALL_TALLY:      # a few rows: a dict is quickest
+            tally: dict[int, float] = {}
+            for x, w in zip(arrays, ws):
+                for r in x.tolist():
+                    tally[r] = tally.get(r, 0.0) + w
+            return [r for r, _s in heapq.nsmallest(k, tally.items(), key=lambda rs: (-rs[1], rs[0]))]
+        weights = np.repeat(ws, [len(x) for x in arrays])
         rows, inverse = np.unique(np.concatenate(arrays), return_inverse=True)
         sums = np.bincount(inverse, weights)
         return rows[np.argsort(-sums, kind="stable")[:k]].tolist()
@@ -1190,7 +1203,7 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
                     if any(x is None for x in scs):
                         continue                 # nothing to compare in A for a group of the step
                     vals = [0.0 if other_country[g] else x for g, x in zip(fg, scs)]   # another country: 0
-                    mean = float(np.mean(vals))
+                    mean = sum(vals) / len(vals)
                     if len(fg) == 1 or flow_mode[k] == "each":
                         sts = [cst[g] for g in fg]          # every group as it is judged on its own
                         verdict = "same" if all(x == "found" for x in sts) else \
@@ -1253,7 +1266,7 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
                 ar, (combined, rec, det, scores, notes, _sims) = c_ar, c_ev
                 status, rule_used = new_status, k
                 if status == "exists":           # the score says how alike the deciding fields are
-                    combined = max(combined, 100.0 * float(np.mean([_sims[i] for i in rule_fields[k]])))
+                    combined = max(combined, 100.0 * sum(_sims[i] for i in rule_fields[k]) / len(rule_fields[k]))
         out_mask[br], out_rule[br] = mask, rule_used
         out_a[br], out_status[br], out_score[br], out_second[br] = ar, status, combined, second
         out_record[br] = np.nan if rec is None else rec
@@ -1763,8 +1776,11 @@ def search(cid: str, q: str, scope: str = "mapped", limit: int = 50) -> dict[str
     return out
 
 
-def field_similarities(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, res: pd.DataFrame) -> list[np.ndarray]:
-    """For every result row and mapped field: how similar the two values are (0-100, NaN when one is empty)."""
+def field_similarities(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, res: pd.DataFrame,
+                       memo: dict | None = None) -> list[np.ndarray]:
+    """For every result row and mapped field: how similar the two values are (0-100, NaN when one is empty).
+    `memo` keeps the normalized columns and the scores between calls on the same data (one report)."""
+    memo = {} if memo is None else memo
     tables = _word_tables(meta["id"])
     mapping = [m for m in meta["mapping"] if m.get("a") and m.get("b")]
     a_rows, b_rows = res["a_row"].to_numpy(), res["b_row"].to_numpy()
@@ -1772,10 +1788,14 @@ def field_similarities(meta: dict[str, Any], a: pd.DataFrame, b: pd.DataFrame, r
     for k, m in enumerate(mapping):
         method = m.get("method") or "text"
         weigh = _weigher(tables[k]) if k < len(tables) else None
-        an = normalize(a[m["a"]], method).tolist() if m["a"] in a.columns else [""] * len(a)
-        bn = normalize(b[m["b"]], method).tolist() if m["b"] in b.columns else [""] * len(b)
+        an = memo.get(("a", m["a"], method))
+        if an is None:
+            an = memo[("a", m["a"], method)] = normalize(a[m["a"]], method).tolist() if m["a"] in a.columns else [""] * len(a)
+        bn = memo.get(("b", m["b"], method))
+        if bn is None:
+            bn = memo[("b", m["b"], method)] = normalize(b[m["b"]], method).tolist() if m["b"] in b.columns else [""] * len(b)
         sims = np.full(len(res), np.nan)
-        cache: dict[tuple[str, str], float] = {}
+        cache: dict[tuple[str, str], float] = memo.setdefault(("sims", k), {})
         for j, (ar, br) in enumerate(zip(a_rows.tolist(), b_rows.tolist())):
             if ar < 0:
                 continue

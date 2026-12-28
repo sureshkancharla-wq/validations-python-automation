@@ -5,7 +5,6 @@ from __future__ import annotations
 import subprocess
 import sys
 import traceback
-from pathlib import Path
 from typing import Any, Callable
 
 from app.config import MAX_RETRIES

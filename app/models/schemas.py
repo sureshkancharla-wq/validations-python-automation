@@ -108,26 +108,6 @@ class GenericResponse(BaseModel):
 
 # ── SAP Rules ──────────────────────────────────────────────────────────────
 
-class SAPRule(BaseModel):
-    rule_id: str = Field(default_factory=lambda: str(uuid.uuid4())[:12])
-    domain: str
-    sub_topic: str = ""
-    rule_name: str
-    description: str
-    field_name: str = ""
-    table_name: str = ""
-    rule_type: str = "custom"
-    condition: str = ""
-    expected_value: str = ""
-    error_number: str = ""
-    error_message: str = ""
-    severity: str = "medium"
-    is_active: bool = True
-    source: str = "manual"  # manual | llm_generated | file_analyzed
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat() + "Z")
-    updated_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat() + "Z")
-
-
 class SAPRuleCreate(BaseModel):
     project_id: str = ""
     domain: str

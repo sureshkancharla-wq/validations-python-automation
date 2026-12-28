@@ -105,7 +105,6 @@ app/
     executor.py        # Executes generated code safely
     engine_selector.py # Chooses pandas vs pyspark based on file size
   utils/
-    chunked_reader.py  # Chunked Excel reading utilities
     excel_writer.py    # Output Excel file writer
 data/
   outputs/             # Generated output Excel files

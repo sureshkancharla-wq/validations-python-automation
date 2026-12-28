@@ -223,7 +223,6 @@ def _compare_with_spark(
 ) -> tuple[dict[str, SheetResult], dict[str, pd.DataFrame]]:
     """PySpark-based comparison for very large files."""
     from pyspark.sql import SparkSession
-    from pyspark.sql import functions as F
 
     spark = SparkSession.builder.appName("DataValidation").master("local[*]").getOrCreate()
 
@@ -239,7 +238,6 @@ def _compare_with_spark(
         sdf_post = spark.createDataFrame(pdf_post.astype(str))
 
         keys = _detect_key_columns(pdf_pre)
-        join_cond = [sdf_pre[k] == sdf_post[k] for k in keys]
 
         merged = sdf_pre.alias("pre").join(sdf_post.alias("post"), on=keys, how="full_outer")
         merged_pd = merged.toPandas()
