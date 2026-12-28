@@ -1128,7 +1128,10 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     out_fg = np.full((n, ng), np.nan)
     for g, f in enumerate(members):
         empty = np.ones(n, dtype=bool)
-        for i in f:
+        # the country only decides whether two addresses may be the same: a record with nothing but the
+        # country in a group (the address part of stacked tables lacks) has nothing to compare there
+        content = [i for i in f if i not in country[g]] or f
+        for i in content:
             empty &= (b_norm[i] == "").to_numpy()
         out_gst[empty, g] = "no_data"
     for br in range(n):                                  # no step can be used: a group of every step is empty

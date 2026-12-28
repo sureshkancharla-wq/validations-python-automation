@@ -355,6 +355,26 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(summary["flow"]["counts"]["same"], 2)          # C1 and C2 have both on one record
         self.assertEqual(summary["flow"]["counts"]["empty"], 1)         # C7 has no name
 
+    def test_stacked_tables_leave_no_record_with_name_and_address(self):
+        """IFS exported as a customer table and an address table, both ticked as main: stacked, the rows of the
+        customer table carry the country but no address. The Name + Address step skips them all."""
+        meta = cm.get(self.cid)
+        cm.remove_file(self.cid, "b", meta["sides"]["b"]["files"][0]["id"])
+        info = "CUSTOMER_ID;CUSTOMER_NAME;COUNTRY;VAT_NO\nC1;SHARMA STEEL TRADERS LIMITED;IN;\nC4;Gupta Steel Traders;IN;\n"
+        addr = "CUSTOMER_ID;ADDRESS1;ZIP_CODE;CITY;COUNTRY\nC1;M.G. Road 12;560001;Bangalore;IN\nC4;MG Road 7;560001;Bangalore;IN\n"
+        cm.add_files(self.cid, "b", [("IFS_info.csv", info.encode()), ("IFS_address.csv", addr.encode())])
+        meta = cm.get(self.cid)
+        meta["sides"]["b"]["main"] = [f["tables"][0]["id"] for f in meta["sides"]["b"]["files"]]
+        meta["sides"]["b"]["joins"] = []
+        meta["sides"]["b"]["id_cols"] = ["CUSTOMER_ID"]
+        cm.save_meta(meta)
+        meta["mapping"] = cm.suggest_mapping(cm.dataset(self.cid, meta, "a"), cm.dataset(self.cid, meta, "b"))
+        meta["flow"] = None
+        cm.save_meta(meta)
+        step = next(s for s in cm.run(self.cid, lambda done, message: None)["flow"]["steps"] if s["label"] == "Name + Address")
+        self.assertEqual((step["open_before"], step["same"], step["skipped"]), (4, 0, 4))
+        self.assertEqual(step["missing"], {"Name": 2, "Address": 2})     # country alone is no address
+
     def test_combined_fuzzy_score_of_a_step(self):
         meta = cm.get(self.cid)
         cm.remove_file(self.cid, "b", meta["sides"]["b"]["files"][0]["id"])
