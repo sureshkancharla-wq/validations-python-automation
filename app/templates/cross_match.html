@@ -1126,12 +1126,14 @@ function renderFlow() {
       <td class="num" title="${esc(Object.entries(st.missing || {}).filter(([, n]) => n).map(([g, n]) => `${fmt(n)} without ${g}`).join(' · '))}">${st.skipped ? `<span class="muted">${fmt(st.skipped)}</span>` : '0'}</td>
       <td class="num">${fmt(st.open_after)}</td></tr>`).join('');
   // a step that could use (almost) no record: say why, and what to do
-  const blocked = fl.steps.filter(st => st.groups.length > 1 && st.open_before && st.skipped >= 0.9 * st.open_before);
   const stackedSide = ['b', 'a'].find(x => (M.meta?.sides[x].main || []).length > 1);
   const stacked = !!stackedSide;
+  const blocked = fl.steps.filter(st => st.groups.length > 1 && st.open_before &&
+    (st.skipped >= 0.9 * st.open_before || (stacked && !st.same && st.skipped)));
   $('f-warn').classList.toggle('hide', !blocked.length);
   $('f-warn').innerHTML = blocked.map(st => `<b>Step ${st.k + 1} (${esc(st.label)}) could not be used for ${fmt(st.skipped)} of ${fmt(st.open_before)} records</b> — ${Object.entries(st.missing || {}).filter(([, n]) => n).map(([g, n]) => `${fmt(n)} have no ${esc(g)}`).join(', ')}.
-      ${stacked ? ` ${esc(stackedSide === 'a' ? labelA() : labelB())} has ${M.meta.sides[stackedSide].main.length} main tables ticked: their rows are <b>stacked</b>, so the rows of one table have no values from the other. Join the second table instead (section 1 offers it), then run again.` : ' A step with several groups needs a value in every one of them.'}`).join('<br>');
+      ${stacked ? ` ${esc(stackedSide === 'a' ? labelA() : labelB())} has ${M.meta.sides[stackedSide].main.length} main tables ticked: their rows are <b>stacked</b>, so the rows of one table have no values from the other. Join the second table instead, then run again.` : ' A step with several groups needs a value in every one of them.'}`).join('<br>')
+    + (blocked.length && stacked ? stackHint(stackedSide).replace('<div class="note">', '<div style="margin-top:.5rem">') : '');
   const stp = fl.steps[M.f.step];
   $('f-filter').textContent = stp ? `Showing: step ${stp.k + 1} (${stp.label}) — ${L[M.f.status]?.label || 'all'}` : M.f.status ? `Showing: ${L[M.f.status].label}` : '';
   $('fh-b').textContent = `${labelB()} record`; $('fh-a').textContent = `${labelA()} record found`;
