@@ -92,15 +92,17 @@ def build(cid: str) -> bytes:
     if flow:
         ws.write(row, 0, "Matching flow", f.h2)
         row += 1
-        ws.write(row, 0, f"The steps run in this order. A step finds a record of {la} only when every group of the step "
-                         f"matches that same record. A {lb} record settled in a step is not looked at again; "
-                         "the others go on to the next step.", f.muted)
+        ws.write(row, 0, f"The steps run in this order; a {lb} record found in a step is settled, the others go on to the "
+                         f"next step. A step of several groups compares them on the same {la} record with one fuzzy score, "
+                         f"the average of the groups' scores: {hi:g} or more is found (no group under {lo:g}), {lo:g} or "
+                         "more a check (no group under 50).", f.muted)
         row += 1
         for c, h in enumerate(["Step", "Open before", "Found", "Similar — check", "Open after"]):
             ws.write(row, c, h, f.head)
         row += 1
         for st in flow["steps"]:
-            ws.write(row, 0, f"{st['k'] + 1}. {st['label']}", f.bold)
+            how = "" if len(st["groups"]) < 2 else " (each group on its own)" if st.get("mode") == "each" else " (combined score)"
+            ws.write(row, 0, f"{st['k'] + 1}. {st['label']}{how}", f.bold)
             ws.write_number(row, 1, st["open_before"], f.num)
             ws.write_number(row, 2, st["same"], f.fstatus["same"])
             ws.write_number(row, 3, st["check"], f.fstatus["check"])
