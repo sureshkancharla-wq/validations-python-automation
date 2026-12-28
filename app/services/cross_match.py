@@ -936,6 +936,8 @@ def _rule_rank(rule: dict[str, Any], k: int) -> tuple[int, int, int]:
 
 
 MAX_STEPS = 8
+STEP_MODES = ("score", "each")   # one fuzzy score for the groups together · every group must match on its own
+_STEP_FLOOR = 50                 # combined score: no group of the step below this for a check
 
 
 def _complete_groups(meta: dict[str, Any]) -> list[str]:
@@ -945,7 +947,7 @@ def _complete_groups(meta: dict[str, Any]) -> list[str]:
 
 
 def default_flow(meta: dict[str, Any]) -> list[dict[str, Any]]:
-    """The matching flow suggested from the groups, strongest proof first, as SAP's duplicate check weighs it:
+    """The matching flow suggested from the groups (a step of several groups is judged on their combined score), strongest proof first, as SAP's duplicate check weighs it:
     a tax number or old account number alone; then name and address together on the same record; then the name
     alone; then the address alone (the same address under another name). Contact groups are left to the user."""
     names = _complete_groups(meta)
@@ -960,7 +962,7 @@ def default_flow(meta: dict[str, Any]) -> list[dict[str, Any]]:
     steps += [[g] for g in record] + [[g] for g in detail]
     if not steps:
         steps = [[g] for g in names]
-    return [{"groups": g} for g in steps][:MAX_STEPS]
+    return [{"groups": g, "mode": "score"} for g in steps][:MAX_STEPS]
 
 
 def flow_of(meta: dict[str, Any]) -> list[dict[str, Any]]:
@@ -973,7 +975,7 @@ def flow_of(meta: dict[str, Any]) -> list[dict[str, Any]]:
         key = tuple(sorted(groups))
         if groups and key not in seen:
             seen.add(key)
-            out.append({"groups": groups})
+            out.append({"groups": groups, "mode": st.get("mode") if st.get("mode") in STEP_MODES else "score"})
     return out[:MAX_STEPS]
 
 
@@ -1091,6 +1093,7 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     same_value = hi / 100.0
     flow = flow_of({**meta, "mapping": mapping})
     flow_groups = [[gindex[g] for g in st["groups"] if g in gindex] for st in flow]
+    flow_mode = [st.get("mode", "score") for st in flow]
 
     def gstat(g: int, sc: float | None, lv: int, conflict: bool) -> str:
         """found / similar / not_found of one group for one pair of rows."""
@@ -1180,12 +1183,22 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
                         continue                 # a group of the step has no value in this record
                     if f_same is not None and k > f_same[0]:
                         break
-                    sts = [cst[g] for g in fg]
-                    if "not_found" in sts:
+                    scs = [ev[3][g] for g in fg]
+                    if any(x is None for x in scs):
+                        continue                 # nothing to compare in A for a group of the step
+                    vals = [0.0 if other_country[g] else x for g, x in zip(fg, scs)]   # another country: 0
+                    mean = float(np.mean(vals))
+                    if len(fg) == 1 or flow_mode[k] == "each":
+                        sts = [cst[g] for g in fg]          # every group as it is judged on its own
+                        verdict = "same" if all(x == "found" for x in sts) else \
+                                  "check" if "not_found" not in sts else ""
+                    else:                                    # one fuzzy score for the groups together
+                        verdict = "same" if mean >= hi and min(vals) >= lo else \
+                                  "check" if mean >= lo and min(vals) >= _STEP_FLOOR else ""
+                    if not verdict:
                         continue
-                    mean = float(np.mean([ev[3][g] for g in fg]))
                     cand = (k, -mean, ar, list(ev[3]))
-                    if all(x == "found" for x in sts):
+                    if verdict == "same":
                         if f_same is None or cand[:2] < f_same[:2]:
                             f_same = cand
                     elif f_check is None or cand[:2] < f_check[:2]:
@@ -1471,7 +1484,8 @@ def flow_summary(meta: dict[str, Any], df: pd.DataFrame) -> dict[str, Any] | Non
         open_before = open_after
         open_after -= same
         still_open &= ~((step == k) & (st == "same"))
-        steps.append({"k": k, "label": step_label(s), "groups": s["groups"], "same": same, "check": check,
+        steps.append({"k": k, "label": step_label(s), "groups": s["groups"], "mode": s.get("mode", "score"),
+                      "same": same, "check": check,
                       "open_before": open_before, "open_after": open_after, "skipped": int(empty.sum()),
                       "missing": missing})
     counts = {x: int((st == x).sum()) for x in FLOW_STATUSES}

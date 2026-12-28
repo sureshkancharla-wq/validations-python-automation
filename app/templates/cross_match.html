@@ -292,7 +292,7 @@
         <div class="actions" style="margin-top:.3rem"><button class="btn btn-ghost btn-sm" onclick="resetRules()" title="Use the levels suggested from the field kinds again">Reset to suggested levels</button></div>
       </div>
       <div id="flow-box" class="hide" style="margin-top:.9rem">
-        <div class="sub" style="margin-bottom:.3rem">Matching flow <span style="text-transform:none;font-weight:400">— steps run in this order. A step finds a record only when every group in it matches that <b>same</b> record; a record found in a step is settled, the rest go to the next step.</span></div>
+        <div class="sub" style="margin-bottom:.3rem">Matching flow <span style="text-transform:none;font-weight:400">— steps run in this order; a record found in a step is settled, the rest go to the next step. A step of several groups compares them on the <b>same</b> record, by default with one combined fuzzy score (the average of the groups' scores: found from the “same record” score, check from the “review” score; no group may be far off).</span></div>
         <div id="flow-steps"></div>
         <div class="actions" style="gap:.35rem;flex-wrap:wrap;margin-top:.3rem" id="flow-new"></div>
       </div>
@@ -827,7 +827,10 @@ function renderFlowEditor() {
   const steps = M.flow.filter(st => st.groups.every(g => names.includes(g)));
   $('flow-steps').innerHTML = steps.map((st, i) => { const k = M.flow.indexOf(st); return `<div class="flow-step"><span class="n">${i + 1}</span>
       ${st.groups.map(g => `<span class="g">${esc(g)}</span>`).join('<span class="plus">+</span>')}
-      <span class="muted" style="font-size:.75rem">${st.groups.length > 1 ? '— all on the same record' : ''}</span>
+      ${st.groups.length > 1 ? `<span class="muted" style="font-size:.75rem">on the same record, by</span>
+        <select onchange="setStepMode(${k}, this.value)" aria-label="How the groups of the step are judged" style="font-size:.78rem">
+          <option value="score" ${st.mode !== 'each' ? 'selected' : ''}>one combined fuzzy score</option>
+          <option value="each" ${st.mode === 'each' ? 'selected' : ''}>each group matching on its own</option></select>` : ''}
       <span class="mv"><button class="x" title="Earlier" onclick="moveStep(${k}, -1)" ${i ? '' : 'disabled'}>▲</button><button class="x" title="Later" onclick="moveStep(${k}, 1)" ${i < steps.length - 1 ? '' : 'disabled'}>▼</button><button class="x" title="Remove step" onclick="removeStep(${k})">×</button></span></div>`
       + (i < steps.length - 1 ? '<div class="flow-arrow">↓ not found → next step</div>' : ''); }).join('') || '<div class="muted">No step yet — add one below.</div>';
   M.flowDraft = M.flowDraft.filter(g => names.includes(g));
@@ -842,8 +845,9 @@ function addStep() {
   if (!groups.length) return;
   if (M.flow.some(st => [...st.groups].sort().join('|') === [...groups].sort().join('|'))) { toast('That step is already in the flow.', 'error'); return; }
   if (M.flow.length >= 8) { toast('At most 8 steps.', 'error'); return; }
-  M.flow.push({ groups }); M.flowDraft = []; flowChanged();
+  M.flow.push({ groups, mode: 'score' }); M.flowDraft = []; flowChanged();
 }
+function setStepMode(k, v) { M.flow[k].mode = v; flowChanged(); }
 function moveStep(k, d) { const j = k + d; if (j < 0 || j >= M.flow.length) return; [M.flow[k], M.flow[j]] = [M.flow[j], M.flow[k]]; flowChanged(); }
 function removeStep(k) { M.flow.splice(k, 1); flowChanged(); }
 function resetFlow() { M.flowDirty = 'reset'; M.flowDraft = []; saveSetup(); }
@@ -1108,12 +1112,14 @@ function fFilter(step, status) {
 function renderFlow() {
   const fl = M.summary?.flow; if (!fl) return;
   const pct = n => Math.round(100 * n / (fl.total || 1)) + '%', L = fl.labels;
-  $('f-intro').innerHTML = `Each ${esc(labelB())} record goes through the steps in order. A step finds a record of ${esc(labelA())} only when <b>every group of the step matches that same record</b>; once found, the record is settled and later steps do not look at it.
+  const hi = M.meta?.settings.match ?? 90, lo = M.meta?.settings.review ?? 70;
+  $('f-intro').innerHTML = `Each ${esc(labelB())} record goes through the steps in order; once found, it is settled and later steps do not look at it.
+    A step of several groups compares them on <b>the same ${esc(labelA())} record</b> with one fuzzy score, the average of the groups' scores: <b>${hi}</b> or more is found, <b>${lo}</b> or more is a check (no group under ${lo} for found, under 50 for a check).
     <span class="muted">Change the steps under “Matching flow” in the field map, then run again.</span>`;
   $('f-stats').innerHTML = ['same', 'check', 'none', 'empty'].map(x => `<div class="stat ${{ same: 'found', check: 'similar', none: 'not_found', empty: 'no_data' }[x]} ${M.f.status === x && M.f.step === -1 ? 'on' : ''}" onclick="fFilter(-1, '${x}')" title="${esc(L[x].action)}">
       <b>${fmt(fl.counts[x])}</b><span>${esc(L[x].label)} · ${pct(fl.counts[x])}</span><span style="display:block;font-size:.7rem">${esc(L[x].action)}</span></div>`).join('');
   $('f-steps').innerHTML = fl.steps.map(st => `<tr class="${M.f.step === st.k ? 'on' : ''}">
-      <td><b>${st.k + 1}.</b> ${st.groups.map(esc).join(' <span class="muted">+</span> ')}${st.groups.length > 1 ? ' <span class="muted" style="font-size:.72rem">same record</span>' : ''}</td>
+      <td><b>${st.k + 1}.</b> ${st.groups.map(esc).join(' <span class="muted">+</span> ')}${st.groups.length > 1 ? ` <span class="muted" style="font-size:.72rem">${st.mode === 'each' ? 'each group on its own' : 'combined score'}</span>` : ''}</td>
       <td class="num">${fmt(st.open_before)}</td>
       <td class="num ${st.same ? 'click' : ''}" onclick="${st.same ? `fFilter(${st.k}, 'same')` : ''}"><span class="eff-same">${fmt(st.same)}</span></td>
       <td class="num ${st.check ? 'click' : ''}" onclick="${st.check ? `fFilter(${st.k}, 'check')` : ''}"><span class="eff-check">${fmt(st.check)}</span></td>

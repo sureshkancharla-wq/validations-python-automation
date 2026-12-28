@@ -143,7 +143,8 @@ async def save_setup(cid: str, payload: dict = Body(...)) -> JSONResponse:
         if payload["flow"] is None:
             meta.pop("flow", None)               # back to the suggested flow
         else:
-            meta["flow"] = [{"groups": [str(g)[:60] for g in st.get("groups") or []][:10]}
+            meta["flow"] = [{"groups": [str(g)[:60] for g in st.get("groups") or []][:10],
+                             "mode": st.get("mode") if st.get("mode") in cross_match.STEP_MODES else "score"}
                             for st in payload["flow"] or [] if isinstance(st, dict) and st.get("groups")][:cross_match.MAX_STEPS]
     if "settings" in payload:
         s = payload["settings"] or {}
