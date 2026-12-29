@@ -48,7 +48,7 @@ MATCH_DIR = DATA_DIR / "match"
 TEXT_SUFFIXES = (".csv", ".txt", ".tsv", ".dat", ".prn")
 EXCEL_SUFFIXES = (".xlsx", ".xls", ".xlsm")
 SUFFIXES = TEXT_SUFFIXES + EXCEL_SUFFIXES
-METHODS = ("name", "address", "text", "exact", "code", "number")
+METHODS = ("name", "address", "text", "exact", "code", "postcode", "number")
 STATUSES = ("exists", "new_detail", "other_record", "review", "new")
 # flow_score: "all" = a step picks the record by its own groups, the score is every group of the flow together on
 # that record (a name found with another address is not found); "step" = the score is the step's groups only
@@ -76,7 +76,7 @@ def create(name: str, label_a: str, label_b: str, project_id: str = "") -> dict[
     meta = {
         "id": cid, "name": name.strip() or "Comparison", "project_id": project_id, "created": time.time(),
         "sides": {"a": _side(label_a.strip() or "System A"), "b": _side(label_b.strip() or "System B")},
-        "mapping": [], "settings": dict(DEFAULT_SETTINGS), "decisions": {}, "last_run": None,
+        "mapping": [], "settings": dict(DEFAULT_SETTINGS), "decisions": {}, "last_run": None, "postcode_method": True,
     }
     (_dir(cid) / "files").mkdir(parents=True, exist_ok=True)
     save_meta(meta)
@@ -87,7 +87,13 @@ def get(cid: str) -> dict[str, Any]:
     path = _dir(cid) / "meta.json"
     if not path.exists():
         raise KeyError(cid)
-    return json.loads(path.read_text(encoding="utf-8"))
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    if not meta.get("postcode_method"):         # once: postal codes mapped before there was a postcode method
+        for m in meta.get("mapping") or []:     # (as code) are compared as postal codes; a later choice stays
+            if m.get("method") == "code" and "postcode" in (_kind(m.get("a") or ""), _kind(m.get("b") or "")):
+                m["method"] = "postcode"
+        meta["postcode_method"] = True
+    return meta
 
 
 def save_meta(meta: dict[str, Any]) -> None:
@@ -490,6 +496,9 @@ def normalize(values: pd.Series, method: str) -> pd.Series:
     s = _base(texts)
     if method == "code":
         return _no_zeros(s.str.replace(" ", "", regex=False)).where(s != "", "")
+    if method == "postcode":                     # parts kept apart: 45869-1288 is "45869 1288"; 04532 == 4532
+        s = s.str.replace(r"\s+", " ", regex=True).str.strip()
+        return s.str.replace(r"^0+(?=\d)", "", regex=True)
     if method == "number":
         d = pd.Series(texts, dtype=object).str.replace(r"\D+", "", regex=True).str.lstrip("0")
         return d.str[-9:]                          # phone numbers: +49 30 1234567 == 030 1234567
@@ -536,6 +545,29 @@ word_maps.on_change(_mapped_sim.cache_clear)
 Weight = Callable[[str], float]
 
 
+def _postcode_sim(a: str, b: str) -> float:
+    """Postal codes: the same code without spaces is equal (SW1A1AA == SW1A 1AA); the same code where one side
+    lacks the extension is nearly equal, 0.9 — the same area written less precisely: 45869 ~ 45869-1288 (ZIP+4),
+    45869 ~ 458691288, SW1A ~ SW1A 1AA; the same main part with another extension is similar, 0.8. Anything else
+    differs."""
+    if a.replace(" ", "") == b.replace(" ", ""):
+        return 1.0
+    short, long = sorted((a, b), key=len)
+    if long.startswith(short + " "):
+        return 0.9
+    if short.isdigit() and long.isdigit() and len(short) == 5 and len(long) == 9 and long.startswith(short):
+        return 0.9
+    if _postcode_head(a) == _postcode_head(b):
+        return 0.8                               # same area, another extension: 45869-1288 ~ 45869-1299
+    return 0.0
+
+
+def _postcode_head(v: str) -> str:
+    """The main part of a postal code: 45869 of 45869 1288 and of 458691288, SW1A of SW1A 1AA."""
+    head = v.split(" ", 1)[0] if v else v
+    return head[:5] if len(head) == 9 and head.isdigit() else head
+
+
 def similarity(a: str, b: str, method: str, weight: Weight | None = None) -> float:
     """0-1. Codes and numbers are equal or not. Names, addresses and texts are compared word by word, in any
     order: every word is paired with its most similar word on the other side. `weight` gives rare words more say
@@ -545,6 +577,8 @@ def similarity(a: str, b: str, method: str, weight: Weight | None = None) -> flo
         return 0.0
     if a == b:
         return 1.0
+    if method == "postcode":
+        return _postcode_sim(a, b)
     if method not in FUZZY:
         if method == "number" and min(len(a), len(b)) >= 7 and (a.endswith(b) or b.endswith(a)):
             return 1.0
@@ -608,7 +642,7 @@ _KINDS: dict[str, tuple[set[str], str, int, bool]] = {
     "street2": ({"ADDRESS2", "ADDRESSLINE2", "ADDR2", "STRSUPPL2", "STREET2", "LINE2"}, "address", 1, False),
     "house": ({"HOUSENUM1", "HOUSENO", "HAUSN", "HOUSENUMBER", "HNO"}, "code", 1, False),
     "postcode": ({"PSTLZ", "POSTCODE1", "ZIP", "ZIPCODE", "POSTCODE", "POSTALCODE", "PLZ", "PINCODE"},
-                 "code", 2, False),
+                 "postcode", 2, False),
     "city": ({"ORT01", "CITY", "CITY1", "TOWN", "MCOD3", "LOCATION"}, "text", 1, False),
     "region": ({"REGIO", "REGION", "REGIONCODE", "STATE", "COUNTY", "PROVINCE", "STATECODE"}, "exact", 1, False),
     "country": ({"LAND1", "COUNTRY", "COUNTRYCODE", "COUNTRYKEY", "COUNTRYID"}, "exact", 1, False),
@@ -770,6 +804,9 @@ def _tokens(norm: list[pd.Series], methods: list[str]) -> list[list[str]]:
     fuzzy = [i for i, m in enumerate(methods) if m in FUZZY]
     exact = [i for i, m in enumerate(methods) if m not in FUZZY]
     columns = [s.tolist() for s in norm]
+    for j, m in enumerate(methods):              # a postcode is found by its main part: 45869-1288 by 45869
+        if m == "postcode":
+            columns[j] = [_postcode_head(v) for v in columns[j]]
     rows: list[list[str]] = []
     for r in range(n):
         toks: list[str] = []
