@@ -171,7 +171,9 @@ async def save_setup(cid: str, payload: dict = Body(...)) -> JSONResponse:
         s = payload["settings"] or {}
         match = min(100.0, max(1.0, float(s.get("match", meta["settings"]["match"]))))
         review = min(match, max(0.0, float(s.get("review", meta["settings"]["review"]))))
-        meta["settings"] = {"match": match, "review": review}
+        flow_score = s.get("flow_score", meta["settings"].get("flow_score", cross_match.DEFAULT_SETTINGS["flow_score"]))
+        meta["settings"] = {"match": match, "review": review,
+                            "flow_score": flow_score if flow_score in cross_match.FLOW_SCORES else "all"}
     cross_match.save_meta(meta)
     return _ok(meta, rules=cross_match.rules_of(meta), flow=cross_match.flow_of(meta),
                summary=await run_in_threadpool(_summary, cid))

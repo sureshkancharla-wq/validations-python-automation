@@ -50,7 +50,10 @@ EXCEL_SUFFIXES = (".xlsx", ".xls", ".xlsm")
 SUFFIXES = TEXT_SUFFIXES + EXCEL_SUFFIXES
 METHODS = ("name", "address", "text", "exact", "code", "number")
 STATUSES = ("exists", "new_detail", "other_record", "review", "new")
-DEFAULT_SETTINGS = {"match": 90, "review": 70}
+# flow_score: "all" = a step picks the record by its own groups, the score is every group of the flow together on
+# that record (a name found with another address is not found); "step" = the score is the step's groups only
+DEFAULT_SETTINGS = {"match": 90, "review": 70, "flow_score": "all"}
+FLOW_SCORES = ("all", "step")
 READER = 2               # raised when text files are read differently: files read before are read again
 
 _meta_lock = threading.Lock()
@@ -1121,6 +1124,8 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     flow = flow_of({**meta, "mapping": mapping})
     flow_groups = [[gindex[g] for g in st["groups"] if g in gindex] for st in flow]
     flow_mode = [st.get("mode", "score") for st in flow]
+    flow_all = settings.get("flow_score") == "all"
+    flow_union = list(dict.fromkeys(g for fg in flow_groups for g in fg))     # every group of the flow, in order
 
     def gstat(g: int, sc: float | None, lv: int, conflict: bool) -> str:
         """found / similar / not_found of one group for one pair of rows."""
@@ -1218,7 +1223,19 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
                         continue                 # nothing to compare in A for a group of the step
                     vals = [0.0 if other_country[g] else x for g, x in zip(fg, scs)]   # another country: 0
                     mean = sum(vals) / len(vals)
-                    if len(fg) == 1 or flow_mode[k] == "each":
+                    if flow_all:
+                        # the step's groups pick the record (each at least the review score); it is judged on all
+                        # the flow's groups together: NAME 100 with ADDRESS 0 is 50, not found
+                        if min(vals) < lo:
+                            continue
+                        uvals = [0.0 if other_country[g] else ev[3][g] for g in flow_union if ev[3][g] is not None]
+                        mean = sum(uvals) / len(uvals)
+                        verdict = "same" if mean >= hi and min(uvals) >= lo else \
+                                  "check" if mean >= lo and min(uvals) >= _STEP_FLOOR else ""
+                        if verdict == "same" and len(fg) > 1 and flow_mode[k] == "each" \
+                                and any(cst[g] != "found" for g in fg):
+                            verdict = "check"            # strict: every group of the step found on its own
+                    elif len(fg) == 1 or flow_mode[k] == "each":
                         sts = [cst[g] for g in fg]          # every group as it is judged on its own
                         verdict = "same" if all(x == "found" for x in sts) else \
                                   "check" if "not_found" not in sts else ""
@@ -1338,11 +1355,23 @@ def run(cid: str, on_progress: Callable[[float, str], None] | None = None) -> di
     return summary(cid)
 
 
+def scored_groups(last_run: dict[str, Any], k: int) -> set[str]:
+    """Names of the groups whose score made the flow outcome of step k: all the flow's groups, or (old results and
+    the "step" setting) the step's own."""
+    flow = last_run.get("flow") or []
+    if not 0 <= k < len(flow):
+        return set()
+    if (last_run.get("settings") or {}).get("flow_score") == "all":
+        return {g for st in flow for g in st["groups"]}
+    return set(flow[k]["groups"])
+
+
 def _run_key(meta: dict[str, Any]) -> str:
     groups = groups_of(meta)
     return json.dumps([_setup_key(meta["sides"]["a"]), _setup_key(meta["sides"]["b"]),
                        [{k: v for k, v in m.items() if k not in ("why", "confidence")} for m in meta["mapping"]],
-                       groups, rules_of(meta), flow_of(meta), meta.get("settings"), word_maps.fingerprint()],
+                       groups, rules_of(meta), flow_of(meta), {**DEFAULT_SETTINGS, **(meta.get("settings") or {})},
+                       word_maps.fingerprint()],
                       sort_keys=True)
 
 
@@ -1551,7 +1580,7 @@ def flow_rows(cid: str, step: int = -1, status: str = "", q: str = "", offset: i
     out = []
     for r, fs in zip(records, fields):
         k, ar = int(r["f_step"]), int(r["f_a"])
-        names = flow[k]["groups"] if 0 <= k < len(flow) else [g["name"] for g in groups]
+        names = scored_groups(last, k) if 0 <= k < len(flow) else {g["name"] for g in groups}
         out.append({
             "b_row": int(r["b_row"]), "a_row": ar, "status": r["f_st"], "step": k,
             "step_label": step_label(flow[k]) if 0 <= k < len(flow) else "", "score": _clean(r["f_score"]),

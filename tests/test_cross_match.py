@@ -326,8 +326,14 @@ class MatchTests(unittest.TestCase):
         self.assertEqual({r["b_id"] for r in cm.group_rows(self.cid, n, status="found")["rows"]}, {"C1", "C2", "C3"})
         self.assertEqual([r["b_id"] for r in cm.group_rows(self.cid, n, status="similar")["rows"]], ["C8"])   # "Traders" missing
 
+    def _step_scores(self):
+        meta = cm.get(self.cid)
+        meta["settings"] = {**meta["settings"], "flow_score": "step"}   # a step scored on its own groups only
+        cm.save_meta(meta)
+
     def test_matching_flow(self):
         self._with_nameless_row()
+        self._step_scores()
         self.assertEqual(cm.flow_of(cm.get(self.cid)),
                          [{"groups": ["Tax & IDs"], "mode": "score"}, {"groups": ["Name", "Address"], "mode": "score"},
                           {"groups": ["Name"], "mode": "score"}, {"groups": ["Address"], "mode": "score"}])
@@ -358,6 +364,26 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(summary["flow"]["counts"]["same"], 2)          # C1 and C2 have both on one record
         self.assertEqual(summary["flow"]["counts"]["empty"], 1)         # C7 has no name
 
+    def test_flow_scores_all_groups_together(self):
+        """The default: a step picks the record by its groups, the score is all the flow's groups on that record.
+        A name found with another address is not found by the Name step; the same name and address still is."""
+        self._with_nameless_row()
+        meta = cm.get(self.cid)
+        self.assertEqual(meta["settings"]["flow_score"], "all")
+        summary = cm.run(self.cid, lambda done, message: None)
+        self.assertEqual(summary["last_run"]["settings"]["flow_score"], "all")
+        rows = {r["b_id"]: r for r in cm.flow_rows(self.cid)["rows"]}
+        self.assertEqual((rows["C1"]["status"], rows["C1"]["step_label"]), ("same", "Name + Address"))
+        self.assertEqual(rows["C2"]["step_label"], "Tax & IDs")         # the tax number, name and address agree
+        blue = rows["C3"]                                               # Blue Ocean: same name, new address
+        self.assertNotEqual(blue["status"], "same")
+        self.assertTrue(blue["score"] is None or blue["score"] < 90)
+        self.assertEqual(blue["final"], "new_detail")                   # What to load: the address is new
+        self.assertNotEqual(rows["C6"]["status"], "same")                # Blue Ocean's address under another name
+        self.assertTrue(all(g["in_step"] for g in rows["C1"]["groups"] if g["name"] in ("Name", "Address")))
+        steps = {s["label"]: s["same"] for s in summary["flow"]["steps"]}
+        self.assertEqual(steps["Name"], 0)
+
     def test_stacked_tables_leave_no_record_with_name_and_address(self):
         """IFS exported as a customer table and an address table, both ticked as main: stacked, the rows of the
         customer table carry the country but no address. The Name + Address step skips them all."""
@@ -385,6 +411,7 @@ class MatchTests(unittest.TestCase):
         meta = cm.get(self.cid)
         meta["sides"]["b"]["id_cols"] = ["CUSTOMER_ID"]
         meta["flow"] = [{"groups": ["Name", "Address"]}]
+        meta["settings"]["flow_score"] = "step"
         cm.save_meta(meta)
         cm.run(self.cid, lambda done, message: None)
         row = next(r for r in cm.flow_rows(self.cid)["rows"] if r["b_id"] == "C8")

@@ -367,7 +367,7 @@ def _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo, m
     r = 3
     for j in rows:
         k = int(step[j])
-        in_step = set(steps[k]["groups"]) if 0 <= k < len(steps) else set()
+        in_step = cm.scored_groups(meta.get("last_run") or {}, k)
         ws.write_string(r, 0, str(b_id[j]))
         ws.write_string(r, 1, labels[st[j]]["label"], f.fstatus_text[st[j]])
         if in_step:
