@@ -315,6 +315,11 @@ def build(cid: str) -> bytes:
     return buffer.getvalue()
 
 
+def _pct_head(m: dict) -> str:
+    """Header of a field's similarity column: ZIP_CODE % (the field, without its table)."""
+    return f"{str(m['b']).rsplit('.', 1)[-1]} %"
+
+
 def _sheet_name(status: str, names: dict[str, dict[str, str]]) -> str:
     n = _SHEET_ORDER.index(status) + 1
     return f"{n} {names[status]['short']}"[:31].replace("/", "-").replace("\\", "-").replace("?", "").replace("*", "") \
@@ -337,7 +342,7 @@ def _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo, m
             columns.append((f"{g['name']} – all fields %", 11))
             layout.append((gi, None))
         for k in ks:
-            columns += [(f"{lb}: {mapping[k]['b']}", 24), (f"{la}: {mapping[k]['a']}", 24), ("%", 6)]
+            columns += [(f"{lb}: {mapping[k]['b']}", 24), (f"{la}: {mapping[k]['a']}", 24), (_pct_head(mapping[k]), 11)]
             layout.append((gi, k))
         blocks.append((start, len(columns) - 1, g["name"], f.band_head[gi % len(_BANDS)]))
     ws.merge_range(1, 0, 1, len(fixed) - 1, "Record", f.band_head[-1])
@@ -428,7 +433,7 @@ def _group_sheet(book, f, meta, gs, res, mapping, a, b, b_id, la, lb, hi, lo, me
     columns = list(fixed)
     for k in ks:
         m = mapping[k]
-        columns += [(f"{lb}: {m['b']}", 24), (f"{la}: {m['a']}", 24), ("%", 6)]
+        columns += [(f"{lb}: {m['b']}", 24), (f"{la}: {m['a']}", 24), (_pct_head(m), 11)]
     for c, (h, w) in enumerate(columns):
         ws.write(1, c, h, f.head)
         ws.set_column(c, c, w)
@@ -503,7 +508,7 @@ def _outcome_sheet(book, f, title, name, res, rows, groups, members, mapping, si
             col += 1
         for k in sorted(members[g["name"]], key=lambda k: cm.field_rank(mapping[k]["b"], mapping[k]["a"])):
             m = mapping[k]
-            for kind, head, w in (("b", f"{lb}: {m['b']}", 24), ("a", f"{la}: {m['a']}", 24), ("sim", "%", 6)):
+            for kind, head, w in (("b", f"{lb}: {m['b']}", 24), ("a", f"{la}: {m['a']}", 24), ("sim", _pct_head(m), 11)):
                 layout.append((gi, kind, k))
                 columns.append((head, w))
                 col += 1

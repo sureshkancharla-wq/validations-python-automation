@@ -311,7 +311,7 @@
           <b>address</b>: like name, and Street/St/Str/Strasse, Road/Rd… are the same; different house numbers make addresses different.<br>
           <b>text</b>: like name, nothing removed. <b>exact</b>: same value (case, spaces and leading zeros ignored).
           <b>code</b>: same letters and digits (DE 123-456 = DE123456). <b>number</b>: digits only, last 9 compared (phones).
-          <b>postcode</b>: same code (spaces and leading zeros ignored); one side without the extension counts 90% (45869 ~ 45869-1288, SW1A ~ SW1A 1AA), another extension 80% (45869-1288 ~ 45869-1299).<br>
+          <b>postcode</b>: same code (spaces and leading zeros ignored); the same main part with the extension missing or different is a partial match, 50% (45869 ~ 45869-1288, SW1A ~ SW1A 1AA).<br>
           <b>Groups</b>: fields that belong together, e.g. <i>Name</i>, or <i>Address</i> = street, city, region, country, postal code. Every group gets its own score.
           Inside a group, combinations of its fields are tried: if one field differs or is missing (a region only one system has, a city spelled differently) the others can still match, and the result says which field was left out.<br>
           A group either <i>decides if the record exists</i> (Name, Tax number) or is a <i>detail</i> of the record (Address). Record found with a different address: "Record exists, address is new".
