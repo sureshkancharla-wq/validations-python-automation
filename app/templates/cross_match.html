@@ -296,7 +296,12 @@
         <div class="actions" style="margin-top:.3rem"><button class="btn btn-ghost btn-sm" onclick="resetRules()" title="Use the levels suggested from the field kinds again">Reset to suggested levels</button></div>
       </div>
       <div id="flow-box" class="hide" style="margin-top:.9rem">
-        <div class="sub" style="margin-bottom:.3rem">Matching flow <span style="text-transform:none;font-weight:400">— steps run in this order; a record found in a step is settled, the rest go to the next step. A step of several groups compares them on the <b>same</b> record, by default with one combined fuzzy score (the average of the groups' scores: found from the “same record” score, check from the “review” score; no group may be far off).</span></div>
+        <div class="sub" style="margin-bottom:.3rem">Matching flow <span style="text-transform:none;font-weight:400">— steps run in this order; a record found in a step is settled, the rest go to the next step. Each step picks the most similar record by its groups.</span></div>
+        <div class="actions" style="gap:.4rem;margin:.1rem 0 .45rem;font-size:.8rem;align-items:center"><span class="muted">Score of a step:</span>
+          <select id="flow-score" onchange="setFlowScore(this.value)" aria-label="Score of a step" style="font-size:.8rem">
+            <option value="all">all the flow's groups combined, on the record the step picked</option>
+            <option value="step">only the groups of the step</option></select>
+          <span class="muted" id="flow-score-hint"></span></div>
         <div id="flow-steps"></div>
         <div class="actions" style="gap:.35rem;flex-wrap:wrap;margin-top:.3rem" id="flow-new"></div>
       </div>
@@ -379,12 +384,13 @@
         <div class="stats" id="f-stats"></div>
         <div class="tbl-wrap" style="max-height:none;margin-bottom:.8rem"><table class="combos funnel"><thead><tr><th>Step</th><th class="num">Open before</th><th class="num">Found</th><th class="num">Similar — check</th><th class="num" title="Open records the step could not use: a group of the step is empty in them">Skipped — a group empty</th><th class="num">Open after</th></tr></thead><tbody id="f-steps"></tbody></table></div>
         <div class="note hide" id="f-warn" style="margin-bottom:.8rem"></div>
+        <div class="note hide" id="f-order" style="margin-bottom:.8rem"></div>
         <div class="filters">
           <input type="search" id="f-q" placeholder="Search (id, name, address…)" oninput="debounce(loadFlowRows, 350)()" style="width:20rem" aria-label="Search the flow" />
           <select id="f-sort" onchange="M.f.offset=0;loadFlowRows()" aria-label="Sort"><option value="">File order</option><option value="-score">Lowest score first</option><option value="score">Highest score first</option></select>
           <span class="muted" id="f-filter"></span>
         </div>
-        <div class="tbl-wrap"><table class="res"><thead><tr><th id="fh-b">Record</th><th>Outcome</th><th>Compared in this step</th><th class="num">Score</th><th id="fh-a">Record found</th></tr></thead><tbody id="f-body"></tbody></table></div>
+        <div class="tbl-wrap"><table class="res"><thead><tr><th id="fh-b">Record</th><th>Outcome</th><th>Compared in this step</th><th class="num" title="The score that settled the record: all the flow's groups together, or the step's groups (see Score of a step)">Score</th><th id="fh-a">Record found</th></tr></thead><tbody id="f-body"></tbody></table></div>
         <div class="pager"><span class="muted" id="f-pager"></span>
           <button class="btn btn-secondary btn-sm" onclick="fPage(-1)">‹ Prev</button><button class="btn btn-secondary btn-sm" onclick="fPage(1)">Next ›</button></div>
       </div>
@@ -681,7 +687,7 @@ async function saveSetup(columnsChanged = false) {
     sides: Object.fromEntries(['a', 'b'].map(s => [s, { label: m.sides[s].label, main: m.sides[s].main, joins: m.sides[s].joins.filter(j => j.table && j.left && j.right), id_cols: m.sides[s].id_cols }])),
     mapping: m.mapping.filter(p => p.a || p.b),
     groups: m.groups || [],
-    settings: { match: Number($('set-match').value) || m.settings.match, review: Number($('set-review').value) || 0 },
+    settings: { match: Number($('set-match').value) || m.settings.match, review: Number($('set-review').value) || 0, flow_score: flowScore() },
   };
   if (M.rulesDirty) payload.rules = M.rulesDirty === 'reset' ? null : M.rules;
   if (M.flowDirty) payload.flow = M.flowDirty === 'reset' ? null : M.flow;
@@ -861,6 +867,11 @@ function renderFlowEditor() {
           <option value="each" ${st.mode === 'each' ? 'selected' : ''}>each group matching on its own</option></select>` : ''}
       <span class="mv"><button class="x" title="Earlier" onclick="moveStep(${k}, -1)" ${i ? '' : 'disabled'}>▲</button><button class="x" title="Later" onclick="moveStep(${k}, 1)" ${i < steps.length - 1 ? '' : 'disabled'}>▼</button><button class="x" title="Remove step" onclick="removeStep(${k})">×</button></span></div>`
       + (i < steps.length - 1 ? '<div class="flow-arrow">↓ not found → next step</div>' : ''); }).join('') || '<div class="muted">No step yet — add one below.</div>';
+  $('flow-score').value = flowScore();
+  const used = [...new Set(steps.flatMap(st => st.groups))];
+  $('flow-score-hint').textContent = flowScore() === 'all'
+    ? `— every record is scored on ${used.join(' + ') || 'the groups'} together (the average; found from the “same record” score, no group under the “review” score): a name found with another address is not found.`
+    : '— a step of one group is scored on that group alone: a name found settles the record, whatever its address.';
   M.flowDraft = M.flowDraft.filter(g => names.includes(g));
   $('flow-new').innerHTML = '<span class="muted">New step:</span>' + names.map(g => `<label class="chip" style="cursor:pointer"><input type="checkbox" ${M.flowDraft.includes(g) ? 'checked' : ''} onchange="draftStep(${jsq(g)}, this.checked)" /> ${esc(g)}</label>`).join('')
     + `<button class="btn btn-secondary btn-sm" onclick="addStep()" ${M.flowDraft.length ? '' : 'disabled'}>+ Add step</button>
@@ -868,6 +879,8 @@ function renderFlowEditor() {
 }
 function draftStep(g, on) { M.flowDraft = on ? [...M.flowDraft, g] : M.flowDraft.filter(x => x !== g); renderFlowEditor(); }
 function flowChanged() { M.flowDirty = true; renderFlowEditor(); saveSoon(); }
+function flowScore() { return M.meta?.settings.flow_score || 'all'; }
+function setFlowScore(v) { M.meta.settings.flow_score = v; renderFlowEditor(); saveSoon(); }
 function addStep() {
   const groups = flowGroups().filter(g => M.flowDraft.includes(g));
   if (!groups.length) return;
@@ -879,6 +892,10 @@ function setStepMode(k, v) { M.flow[k].mode = v; flowChanged(); }
 function moveStep(k, d) { const j = k + d; if (j < 0 || j >= M.flow.length) return; [M.flow[k], M.flow[j]] = [M.flow[j], M.flow[k]]; flowChanged(); }
 function removeStep(k) { M.flow.splice(k, 1); flowChanged(); }
 function resetFlow() { M.flowDirty = 'reset'; M.flowDraft = []; saveSetup(); }
+function useCombinedScore() {
+  setFlowScore('all'); toast('Every record will be scored on all the flow’s groups — run the match again.', 'info');
+  $('flow-box')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
 // fields to compare = the fields of each side in the map
 function compareFields(side) { return [...new Set(M.meta.mapping.map(p => p[side]).filter(Boolean))]; }
 async function addCompare(side, names) {
@@ -1142,7 +1159,9 @@ function renderFlow() {
   const pct = n => Math.round(100 * n / (fl.total || 1)) + '%', L = fl.labels;
   const hi = M.meta?.settings.match ?? 90, lo = M.meta?.settings.review ?? 70;
   $('f-intro').innerHTML = `Each ${esc(labelB())} record goes through the steps in order; once found, it is settled and later steps do not look at it.
-    A step of several groups compares them on <b>the same ${esc(labelA())} record</b> with one fuzzy score, the average of the groups' scores: <b>${hi}</b> or more is found, <b>${lo}</b> or more is a check (no group under ${lo} for found, under 50 for a check).
+    ${(M.summary?.last_run?.settings || {}).flow_score === 'all'
+      ? `A step picks the most similar ${esc(labelA())} record by its groups; the record is then scored on <b>all the flow's groups together</b> (${[...new Set(fl.steps.flatMap(st => st.groups))].map(esc).join(' + ')}), the average of their scores: <b>${hi}</b> or more is found, <b>${lo}</b> or more is a check (no group under ${lo} for found, under 50 for a check). A name found with another address is therefore not found.`
+      : `A step of several groups compares them on <b>the same ${esc(labelA())} record</b> with one fuzzy score, the average of the groups' scores: <b>${hi}</b> or more is found, <b>${lo}</b> or more is a check (no group under ${lo} for found, under 50 for a check). A step of one group is scored on that group alone.`}
     <span class="muted">Change the steps under “Matching flow” in the field map, then run again.</span>`;
   $('f-stats').innerHTML = ['same', 'check', 'none', 'empty'].map(x => `<div class="stat ${{ same: 'found', check: 'similar', none: 'not_found', empty: 'no_data' }[x]} ${M.f.status === x && M.f.step === -1 ? 'on' : ''}" onclick="fFilter(-1, '${x}')" title="${esc(L[x].action)}">
       <b>${fmt(fl.counts[x])}</b><span>${esc(L[x].label)} · ${pct(fl.counts[x])}</span><span style="display:block;font-size:.7rem">${esc(L[x].action)}</span></div>`).join('');
@@ -1162,6 +1181,14 @@ function renderFlow() {
   $('f-warn').innerHTML = blocked.map(st => `<b>Step ${st.k + 1} (${esc(st.label)}) could not be used for ${fmt(st.skipped)} of ${fmt(st.open_before)} records</b> — ${Object.entries(st.missing || {}).filter(([, n]) => n).map(([g, n]) => `${fmt(n)} have no ${esc(g)}`).join(', ')}.
       ${stacked ? ` ${esc(stackedSide === 'a' ? labelA() : labelB())} has ${M.meta.sides[stackedSide].main.length} main tables ticked: their rows are <b>stacked</b>, so the rows of one table have no values from the other. Join the second table instead, then run again.` : ' A step with several groups needs a value in every one of them.'}`).join('<br>')
     + (blocked.length && stacked ? stackHint(stackedSide).replace('<div class="note">', '<div style="margin-top:.5rem">') : '');
+  // a group checked alone before a combined step that holds it: a match on it alone settles the record,
+  // whatever the other groups say (a name found, its address different)
+  const runAll = (M.summary?.last_run?.settings || {}).flow_score === 'all';
+  const early = runAll ? [] : fl.steps.flatMap(st => st.groups.length !== 1 ? [] : fl.steps.filter(c => c.k > st.k && c.groups.length > 1 && c.groups.includes(st.groups[0])).map(c => [st, c]));
+  $('f-order').classList.toggle('hide', !early.length);
+  $('f-order').innerHTML = early.length ? early.map(([st, c]) => `<b>Step ${st.k + 1} (${esc(st.label)}) runs before step ${c.k + 1} (${esc(c.label)})</b>: a record whose ${esc(st.groups[0])} matches is settled at step ${st.k + 1}, even when its ${esc(c.groups.filter(g => g !== st.groups[0]).join(' + '))} is different, so step ${c.k + 1} finds only what is left (${fmt(c.same)} here).
+      Its score is the ${esc(st.groups[0])} score only; rows marked <span class="gchip lo">… differs</span> are such records.`).join('<br>')
+      + ` <div style="margin-top:.45rem">To score every record on all the groups together, set “Score of a step” in the matching flow to <b>all the flow's groups combined</b>. <button class="btn btn-sm btn-secondary" onclick="useCombinedScore()">Score on all groups</button> <span class="muted">then run again.</span></div>` : '';
   const stp = fl.steps[M.f.step];
   $('f-filter').textContent = stp ? `Showing: step ${stp.k + 1} (${stp.label}) — ${L[M.f.status]?.label || 'all'}` : M.f.status ? `Showing: ${L[M.f.status].label}` : '';
   $('fh-b').textContent = `${labelB()} record`; $('fh-a').textContent = `${labelA()} record found`;
@@ -1189,8 +1216,17 @@ function renderFlowRows() {
     // Group – FIELD: value ↔ value found; groups of other steps greyed, for reference
     const cmp = r.groups.filter(g => shown(g).length && (g.in_step !== false || found)).map(g => `<div class="cmpline${g.in_step === false ? ' other' : ''}"${g.in_step === false ? ' title="Not compared in this step"' : ''}><span class="gname">${esc(g.name)}${g.in_step === false ? ' <span class="muted">(not in this step)</span>' : ''}</span>${found && g.score != null ? `<span class="gchip ${simClass(g.score)}">${Math.round(g.score)}</span> ` : ''}
         ${shown(g).map(f => `<span class="fpair" title="${esc(labelB())}: ${esc(f.b)} · ${esc(labelA())}: ${esc(f.a)}"><span class="ftag">${esc(f.b)}:</span> ${esc(f.vb || '–')}${found ? ` <span class="muted">↔ ${esc(f.va || '–')}</span>${f.sim != null ? ` <span class="gchip ${simClass(f.sim)}">${f.sim}%</span>` : ''}` : ''}</span>`).join(' · ')}</div>`).join('');
+    // found by this step's groups, but another group of the same record clearly differs (name found, address not)
+    // (under the review score, or under the match score when "What to load" says this detail is new)
+    const lo = r.final === 'new_detail' ? (M.meta?.settings.match ?? 90) : (M.meta?.settings.review ?? 70);
+    const differs = !found ? [] : r.groups.filter(g => g.in_step === false).map(g => {
+      const sims = g.fields.map(f => f.sim).filter(v => v != null);
+      return sims.length ? [g.name, sims.reduce((x, y) => x + y, 0) / sims.length] : null;
+    }).filter(x => x && x[1] < lo);
     return `<tr><td><b>${esc(r.b_id)}</b></td>
-      <td><span class="st ${{ same: 'found', check: 'similar', none: 'not_found', empty: 'no_data' }[r.status]}">${esc(L[r.status].label)}</span>${r.step_label ? `<div class="muted" style="font-size:.72rem;margin-top:.15rem">step ${r.step + 1}: ${esc(r.step_label)}</div>` : ''}</td>
+      <td><span class="st ${{ same: 'found', check: 'similar', none: 'not_found', empty: 'no_data' }[r.status]}">${esc(L[r.status].label)}</span>${r.step_label ? `<div class="muted" style="font-size:.72rem;margin-top:.15rem">step ${r.step + 1}: ${esc(r.step_label)}</div>` : ''}
+        ${differs.map(([g, v]) => `<div style="margin-top:.2rem"><span class="gchip lo" title="Not compared in this step: ${esc(g)} is ${Math.round(v)}% similar on this record">${esc(g)} differs</span></div>`).join('')}
+        ${r.final ? `<div class="muted" style="font-size:.7rem;margin-top:.15rem" title="The outcome in “What to load”">load: ${esc(labelOf(r.final))}</div>` : ''}</td>
       <td>${cmp || '<span class="muted">no values</span>'}</td><td class="num">${r.score != null ? Math.round(r.score) : ''}</td>
       <td>${r.a_row >= 0 ? `<b>${esc(r.a_id)}</b>` : '<span class="muted">—</span>'}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="muted">No rows.</td></tr>';
