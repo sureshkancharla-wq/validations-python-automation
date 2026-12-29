@@ -545,21 +545,16 @@ word_maps.on_change(_mapped_sim.cache_clear)
 Weight = Callable[[str], float]
 
 
+_POSTCODE_PART = 0.5             # postal codes with the same main part only: a partial match
+
+
 def _postcode_sim(a: str, b: str) -> float:
-    """Postal codes: the same code without spaces is equal (SW1A1AA == SW1A 1AA); the same code where one side
-    lacks the extension is nearly equal, 0.9 — the same area written less precisely: 45869 ~ 45869-1288 (ZIP+4),
-    45869 ~ 458691288, SW1A ~ SW1A 1AA; the same main part with another extension is similar, 0.8. Anything else
-    differs."""
+    """Postal codes: the same code without spaces is equal (SW1A1AA == SW1A 1AA). The same main part, but one side
+    lacks the extension or has another one, is a partial match, 0.5: 45869 ~ 45869-1288 (ZIP+4), 45869 ~ 458691288,
+    45869-1288 ~ 45869-1299, SW1A ~ SW1A 1AA. Anything else differs."""
     if a.replace(" ", "") == b.replace(" ", ""):
         return 1.0
-    short, long = sorted((a, b), key=len)
-    if long.startswith(short + " "):
-        return 0.9
-    if short.isdigit() and long.isdigit() and len(short) == 5 and len(long) == 9 and long.startswith(short):
-        return 0.9
-    if _postcode_head(a) == _postcode_head(b):
-        return 0.8                               # same area, another extension: 45869-1288 ~ 45869-1299
-    return 0.0
+    return _POSTCODE_PART if _postcode_head(a) == _postcode_head(b) else 0.0
 
 
 def _postcode_head(v: str) -> str:
