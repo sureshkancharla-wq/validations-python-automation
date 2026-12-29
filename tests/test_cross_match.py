@@ -118,6 +118,21 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(sim("MAMA KAAN", "MAMAKAAN", "name"), 1.0)
         self.assertEqual(sim("12345", "12346", "code"), 0.0)
 
+    def test_postcode(self):
+        """Postal codes: one side without the extension is nearly the same; leading zeros Excel dropped are equal."""
+        def sim(x, y):
+            return cm.similarity(self.norm(x, "postcode"), self.norm(y, "postcode"), "postcode")
+        self.assertEqual(sim("45869", "45869-1288"), 0.9)              # US ZIP vs ZIP+4
+        self.assertEqual(sim("43402-8832", "43402"), 0.9)
+        self.assertEqual(sim("45869", "458691288"), 0.9)               # ZIP+4 without the hyphen
+        self.assertEqual(sim("SW1A", "SW1A 1AA"), 0.9)                 # outward code only
+        self.assertEqual(sim("SW1A 1AA", "sw1a1aa"), 1.0)
+        self.assertEqual(sim("04532", "4532"), 1.0)                    # leading zero lost in Excel
+        self.assertEqual(sim("45869-1288", "45869-1299"), 0.8)         # same area, another extension
+        self.assertEqual(sim("45869", "45870"), 0.0)
+        self.assertEqual(sim("1234", "12345"), 0.0)                    # not an extension
+        self.assertEqual(cm._postcode_head("45869 1288"), cm._postcode_head("458691288"))   # found by 45869
+
     def test_suggest_mapping(self):
         a = pd.DataFrame({"KUNNR": ["1"], "NAME1": ["x"], "STRAS": ["y"], "PSTLZ": ["1"], "STCEG": ["DE1"]})
         b = pd.DataFrame({"CUSTOMER_ID": ["C1"], "CUSTOMER_NAME": ["x"], "ADDRESS1": ["y"], "ZIP_CODE": ["1"], "VAT_NO": ["DE1"]})
@@ -557,6 +572,11 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(c.get(f"/match/{cid}").json()["rules"], body["rules"])
         body = c.put(f"/match/{cid}/setup", json={"mapping": mapping, "rules": None}).json()
         self.assertEqual(len(body["rules"]), 4)                          # back to the suggested ones
+        self.assertEqual(cm.get(cid)["mapping"][2]["method"], "code")    # chosen now: stays
+        meta = cm.get(cid)
+        meta.pop("postcode_method")                                      # a map made before the postcode method
+        cm.save_meta(meta)
+        self.assertEqual(cm.get(cid)["mapping"][2]["method"], "postcode")
         self.assertEqual(body["flow"], [{"groups": ["Address"], "mode": "score"}])
         mapping.append({"a": "NAME1", "b": "CUSTOMER_NAME", "method": "name", "group": "Name", "weight": 5})
         body = c.put(f"/match/{cid}/setup", json={"mapping": mapping, "groups": [{"name": "Name", "role": "record"},
