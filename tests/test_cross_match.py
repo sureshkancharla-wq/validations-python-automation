@@ -228,7 +228,12 @@ class MatchTests(unittest.TestCase):
         self.assertTrue(any(str(v).startswith("Name") for v in bands))
         self.assertTrue(any(str(v).startswith("Address") for v in bands))
         heads = [c.value for c in ws[3]]
-        self.assertIn("Address score", heads)
+        self.assertIn("Address – all fields %", heads)                 # several fields: their combined score
+        self.assertNotIn("Name – all fields %", heads)                  # one field: its % is the group's score
+        self.assertNotIn("Name score", heads)
+        flow_heads = [c.value for c in book["Matching flow"][3]]
+        self.assertIn("Address – all fields %", flow_heads)
+        self.assertFalse(any(str(h).startswith("Name ") and "%" in str(h) for h in flow_heads))
         self.assertIn("IFS: ZIP_CODE", heads)
         overview = " ".join(str(c.value) for r in book["Overview"].iter_rows() for c in r if c.value)
         self.assertIn("What to load", overview)
