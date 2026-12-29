@@ -13,7 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
 from app.config import MAX_UPLOAD_BYTES
-from app.services import cross_match, field_meanings, match_excel, match_reports, progress
+from app.services import cross_match, field_meanings, match_excel, match_reports, progress, word_maps
 from app.services.normalize import to_xlsx
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,27 @@ async def create_comparison(payload: dict = Body(...)) -> JSONResponse:
     meta = cross_match.create(str(payload.get("name", "")), str(payload.get("label_a", "")),
                               str(payload.get("label_b", "")), str(payload.get("project_id", "")))
     return _ok(meta)
+
+
+@router.get("/word-maps")
+async def get_word_maps() -> JSONResponse:
+    """How names and addresses are written alike: built-in mappings and the user's own."""
+    return _ok(word_maps.listing())
+
+
+@router.put("/word-maps")
+async def put_word_map(body: dict = Body(...)) -> JSONResponse:
+    try:
+        word_maps.set_custom(str(body.get("kind", "")), str(body.get("variant", "")), str(body.get("canonical", "")))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return _ok(word_maps.listing())
+
+
+@router.delete("/word-maps")
+async def delete_word_map(kind: str = Query(...), variant: str = Query(...)) -> JSONResponse:
+    word_maps.remove_custom(kind, variant)
+    return _ok(word_maps.listing())
 
 
 @router.get("/{cid}")

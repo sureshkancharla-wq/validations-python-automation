@@ -41,6 +41,7 @@ import numpy as np
 import pandas as pd
 
 from app.config import DATA_DIR
+from app.services import word_maps
 from app.services import progress
 
 MATCH_DIR = DATA_DIR / "match"
@@ -450,17 +451,7 @@ def data_columns(df: pd.DataFrame) -> list[str]:
 
 # ── Making values comparable ────────────────────────────────────────────────────────────────────────────────
 
-_LEGAL = ("LTD LIMITED PVT PRIVATE INC INCORPORATED CORP CORPORATION CO COMPANY LLC LLP GMBH MBH AG KG KGAA OHG "
-          "SA SAS SARL SL SRL SPA BV NV PLC PTY AB OY AS APS SE GROUP THE AND OF UND ET DE")
-_LEGAL_RE = re.compile(r"\b(?:" + "|".join(_LEGAL.split()) + r")\b")
-_ADDRESS_WORDS = {
-    "STREET": "ST", "STR": "ST", "STRASSE": "ST", "ROAD": "RD", "AVENUE": "AVE", "AV": "AVE",
-    "BOULEVARD": "BLVD", "DRIVE": "DR", "LANE": "LN", "PLACE": "PL", "SQUARE": "SQ", "COURT": "CT",
-    "SUITE": "STE", "FLOOR": "FL", "BUILDING": "BLDG", "NORTH": "N", "SOUTH": "S", "EAST": "E", "WEST": "W",
-    "POSTBOX": "POBOX", "PO BOX": "POBOX", "P O BOX": "POBOX", "NO": "", "NUMBER": "",
-}
-_ADDRESS_RE = re.compile(r"\b(?:" + "|".join(sorted((re.escape(k) for k in _ADDRESS_WORDS), key=len, reverse=True)) + r")\b")
-_GLUED_STREET = re.compile(r"(?<=[A-Z])(?:STRASSE|STR)\b")       # HAUPTSTRASSE -> HAUPT ST
+_GLUED_STREET = re.compile(r"(?<=[A-Z])(?:STRASSE|STRAAT|STR)\b")   # HAUPTSTRASSE -> HAUPT ST
 
 
 def _as_text(values: pd.Series) -> list[str]:
@@ -499,12 +490,13 @@ def normalize(values: pd.Series, method: str) -> pd.Series:
     if method == "number":
         d = pd.Series(texts, dtype=object).str.replace(r"\D+", "", regex=True).str.lstrip("0")
         return d.str[-9:]                          # phone numbers: +49 30 1234567 == 030 1234567
-    if method == "name":
-        s = s.str.replace(_LEGAL_RE, " ", regex=True)
-    elif method == "address":
-        s = s.str.replace(_GLUED_STREET, " ST", regex=True)
-        s = s.str.replace(_ADDRESS_RE, lambda m: _ADDRESS_WORDS[m.group(0)], regex=True)
-    return s.str.replace(r"\s+", " ", regex=True).str.strip()
+    s = s.str.replace(r"\s+", " ", regex=True).str.strip()
+    # name: LIMITED == LTD (left out), INTERNATIONAL == INTL; address: MT == MOUNT, STREET == ST;
+    # text (city): only St, Mt, Ft and directions
+    if method == "address":
+        s = s.str.replace(_GLUED_STREET, " ST", regex=True)                       # HAUPTSTRASSE: HAUPT ST
+    mapped = word_maps.mapper(method)
+    return s.map(mapped) if mapped else s
 
 
 FUZZY = ("name", "address", "text")
@@ -523,6 +515,19 @@ def _word_sim(x: str, y: str) -> float:
         return 0.0
     r = SequenceMatcher(None, x, y, autojunk=False).ratio()
     return r if r >= 0.8 else 0.0
+
+
+@lru_cache(maxsize=500_000)
+def _mapped_sim(x: str, y: str, method: str) -> float:
+    """_word_sim, and for a mapped word the best over the ways it is written: HARMA ~ PHARMA (PHARMACEUTICALS)."""
+    s = _word_sim(x, y)
+    if s:
+        return s
+    forms = word_maps.forms(method)
+    return word_maps.form_sim(x, y, method, _word_sim) if (x in forms or y in forms) else 0.0
+
+
+word_maps.on_change(_mapped_sim.cache_clear)
 
 
 Weight = Callable[[str], float]
@@ -544,13 +549,22 @@ def similarity(a: str, b: str, method: str, weight: Weight | None = None) -> flo
     if a.replace(" ", "") == b.replace(" ", ""):
         return 1.0                                 # MAMA KAAN == MAMAKAAN
     sa, sb = set(a.split()), set(b.split())
+    forms = word_maps.forms(method)                # mapped words: also compared as they are written otherwise
+    mapped = bool(forms) and not (forms.keys().isdisjoint(sa) and forms.keys().isdisjoint(sb))
+    if mapped and not word_maps.spaceless(a, method).isdisjoint(word_maps.spaceless(b, method)):
+        return 1.0                                 # GOPOPHARMA == GOPO PHARMA (PHARMACEUTICALS)
     w = weight or (lambda _word: 1.0)
     got = total = 0.0
     for words, others in ((sa, sb), (sb, sa)):
         for x in words:
             wx = w(x)
             total += wx
-            got += wx * (1.0 if x in others else max((_word_sim(x, y) for y in others), default=0.0))
+            if x in others:
+                got += wx
+            elif mapped:
+                got += wx * max((_mapped_sim(x, y, method) for y in others), default=0.0)
+            else:
+                got += wx * max((_word_sim(x, y) for y in others), default=0.0)
     sim = got / total if total else 0.0
     na, nb = {t for t in sa if t.isdigit()}, {t for t in sb if t.isdigit()}
     if na and nb and not (na & nb):
@@ -1328,7 +1342,8 @@ def _run_key(meta: dict[str, Any]) -> str:
     groups = groups_of(meta)
     return json.dumps([_setup_key(meta["sides"]["a"]), _setup_key(meta["sides"]["b"]),
                        [{k: v for k, v in m.items() if k not in ("why", "confidence")} for m in meta["mapping"]],
-                       groups, rules_of(meta), flow_of(meta), meta.get("settings")], sort_keys=True)
+                       groups, rules_of(meta), flow_of(meta), meta.get("settings"), word_maps.fingerprint()],
+                      sort_keys=True)
 
 
 # ── Results ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1543,10 +1558,12 @@ def flow_rows(cid: str, step: int = -1, status: str = "", q: str = "", offset: i
             "final": r["final"],
             "b_id": _id_text(b, meta["sides"]["b"]["id_cols"], np.array([int(r["b_row"])]))[0],
             "a_id": _id_text(a, meta["sides"]["a"]["id_cols"], np.array([ar]))[0] if ar >= 0 else "",
-            "groups": [{"name": g["name"], "score": _clean(r.get(f"f_g{gi}")),
-                        "fields": sorted((dict(f) for f in fs if f["group"] == g["name"]),
-                                         key=lambda f: field_rank(f["b"], f["a"]))}
-                       for gi, g in enumerate(groups) if g["name"] in names],
+            # the step's groups first, then the other groups for reference (not compared in this step)
+            "groups": sorted(({"name": g["name"], "in_step": g["name"] in names,
+                               "score": _clean(r.get(f"f_g{gi}")) if g["name"] in names else None,
+                               "fields": sorted((dict(f) for f in fs if f["group"] == g["name"]),
+                                                key=lambda f: field_rank(f["b"], f["a"]))}
+                              for gi, g in enumerate(groups)), key=lambda g: not g["in_step"]),
         })
     return {"total": total, "rows": out}
 
