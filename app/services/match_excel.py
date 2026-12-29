@@ -331,10 +331,11 @@ def _flow_sheet(book, f, meta, flow, res, mapping, a, b, b_id, la, lb, hi, lo, m
     columns, layout, blocks = list(fixed), [], []
     for gi, g in enumerate(groups):
         start = len(columns)
-        columns.append((f"{g['name']} score", 9))
-        layout.append((gi, None))
         ks = sorted((k for k, m in enumerate(mapping) if cm.pair_group(m) == g["name"]),
                     key=lambda k: cm.field_rank(mapping[k]["b"], mapping[k]["a"]))
+        if len(ks) != 1:                         # one field: its % is the group's score, no second column
+            columns.append((f"{g['name']} – all fields %", 11))
+            layout.append((gi, None))
         for k in ks:
             columns += [(f"{lb}: {mapping[k]['b']}", 24), (f"{la}: {mapping[k]['a']}", 24), ("%", 6)]
             layout.append((gi, k))
@@ -496,9 +497,10 @@ def _outcome_sheet(book, f, title, name, res, rows, groups, members, mapping, si
     blocks = []          # (first column, last column, label, band)
     for gi, g in enumerate(groups):
         start = col
-        layout.append((gi, "score", None))
-        columns.append((f"{g['name']} score", 9))
-        col += 1
+        if len(members[g["name"]]) != 1:         # one field: its % is the group's score, no second column
+            layout.append((gi, "score", None))
+            columns.append((f"{g['name']} – all fields %", 11))
+            col += 1
         for k in sorted(members[g["name"]], key=lambda k: cm.field_rank(mapping[k]["b"], mapping[k]["a"])):
             m = mapping[k]
             for kind, head, w in (("b", f"{lb}: {m['b']}", 24), ("a", f"{la}: {m['a']}", 24), ("sim", "%", 6)):
