@@ -3,6 +3,7 @@
 import io
 import tempfile
 import time
+import json
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -573,11 +574,15 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(c.get(f"/match/{cid}").json()["rules"], body["rules"])
         body = c.put(f"/match/{cid}/setup", json={"mapping": mapping, "rules": None}).json()
         self.assertEqual(len(body["rules"]), 4)                          # back to the suggested ones
-        self.assertEqual(cm.get(cid)["mapping"][2]["method"], "code")    # chosen now: stays
+        zip_pair = next(m for m in body["data"]["mapping"] if m["b"] == "ZIP_CODE")
+        self.assertEqual(zip_pair["method"], "postcode")                 # sent as code (an old page): a postcode
         meta = cm.get(cid)
-        meta.pop("postcode_method")                                      # a map made before the postcode method
-        cm.save_meta(meta)
+        meta["mapping"][2]["method"] = "code"                            # a map saved before the postcode method
+        (cm._dir(cid) / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
         self.assertEqual(cm.get(cid)["mapping"][2]["method"], "postcode")
+        meta["mapping"][2]["method"] = "exact"                           # a strict compare stays possible
+        cm.save_meta(meta)
+        self.assertEqual(cm.get(cid)["mapping"][2]["method"], "exact")
         self.assertEqual(body["flow"], [{"groups": ["Address"], "mode": "score"}])
         mapping.append({"a": "NAME1", "b": "CUSTOMER_NAME", "method": "name", "group": "Name", "weight": 5})
         body = c.put(f"/match/{cid}/setup", json={"mapping": mapping, "groups": [{"name": "Name", "role": "record"},

@@ -76,7 +76,7 @@ def create(name: str, label_a: str, label_b: str, project_id: str = "") -> dict[
     meta = {
         "id": cid, "name": name.strip() or "Comparison", "project_id": project_id, "created": time.time(),
         "sides": {"a": _side(label_a.strip() or "System A"), "b": _side(label_b.strip() or "System B")},
-        "mapping": [], "settings": dict(DEFAULT_SETTINGS), "decisions": {}, "last_run": None, "postcode_method": True,
+        "mapping": [], "settings": dict(DEFAULT_SETTINGS), "decisions": {}, "last_run": None,
     }
     (_dir(cid) / "files").mkdir(parents=True, exist_ok=True)
     save_meta(meta)
@@ -87,16 +87,22 @@ def get(cid: str) -> dict[str, Any]:
     path = _dir(cid) / "meta.json"
     if not path.exists():
         raise KeyError(cid)
-    meta = json.loads(path.read_text(encoding="utf-8"))
-    if not meta.get("postcode_method"):         # once: postal codes mapped before there was a postcode method
-        for m in meta.get("mapping") or []:     # (as code) are compared as postal codes; a later choice stays
-            if m.get("method") == "code" and "postcode" in (_kind(m.get("a") or ""), _kind(m.get("b") or "")):
-                m["method"] = "postcode"
-        meta["postcode_method"] = True
+    return _postcodes(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _postcodes(meta: dict[str, Any]) -> dict[str, Any]:
+    """A postal code field (PSTLZ, ZIP_CODE, ...) compared as a plain code is compared as a postal code, so ZIP+4
+    counts partly (45869 ~ 45869-1288). Applied on every read and save: maps made before the postcode method, and
+    pages still open from before, cannot bring the plain code back. "exact" stays possible for a strict compare."""
+    meta.pop("postcode_method", None)
+    for m in meta.get("mapping") or []:
+        if m.get("method") == "code" and "postcode" in (_kind(m.get("a") or ""), _kind(m.get("b") or "")):
+            m["method"] = "postcode"
     return meta
 
 
 def save_meta(meta: dict[str, Any]) -> None:
+    _postcodes(meta)
     with _meta_lock:
         path = _dir(meta["id"]) / "meta.json"
         tmp = path.with_suffix(".tmp")
