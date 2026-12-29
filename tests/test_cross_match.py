@@ -90,10 +90,10 @@ class CompareTests(unittest.TestCase):
         return cm.normalize(pd.Series([value]), method)[0]
 
     def test_normalize(self):
-        self.assertEqual(self.norm("Sharma Steel Traders Pvt. Ltd.", "name"), "SHARMA STEEL TRADERS")
+        self.assertEqual(self.norm("Sharma Steel Traders Pvt. Ltd.", "name"), "SHARMA STEEL TRADING")   # Traders == Trading
         self.assertEqual(self.norm("Müller GmbH & Co. KG", "name"), "MULLER")
         self.assertEqual(self.norm("Hauptstraße 5", "address"), "HAUPT ST 5")
-        self.assertEqual(self.norm("M.G. Road 12", "address"), "M G RD 12")
+        self.assertEqual(self.norm("M.G. Road 12", "address"), "MG ROAD 12")
         self.assertEqual(self.norm("DE 999-888-777", "code"), "DE999888777")
         self.assertEqual(self.norm("0000012345", "code"), "12345")
         self.assertEqual(self.norm(12345.0, "exact"), "12345")
@@ -339,7 +339,10 @@ class MatchTests(unittest.TestCase):
         self.assertEqual((flow["steps"][1]["skipped"], flow["steps"][1]["missing"]), (1, {"Name": 1, "Address": 0}))   # C7
         rows = {r["b_id"]: r for r in cm.flow_rows(self.cid)["rows"]}
         self.assertEqual((rows["C2"]["step_label"], rows["C2"]["a_id"]), ("Tax & IDs", "0000000003"))
-        self.assertEqual((rows["C1"]["step_label"], [g["name"] for g in rows["C1"]["groups"]]), ("Name + Address", ["Name", "Address"]))
+        self.assertEqual((rows["C1"]["step_label"], [g["name"] for g in rows["C1"]["groups"] if g["in_step"]]),
+                         ("Name + Address", ["Name", "Address"]))
+        other = [g for g in rows["C1"]["groups"] if not g["in_step"]]     # shown after, for reference, unscored
+        self.assertEqual(([g["name"] for g in other], [g["score"] for g in other]), (["Tax & IDs"], [None]))
         self.assertEqual(rows["C3"]["step_label"], "Name")              # Blue Ocean, new address: found by name
         self.assertEqual((rows["C6"]["step_label"], rows["C6"]["a_id"]), ("Address", "0000000004"))
         self.assertEqual((rows["C7"]["step_label"], rows["C7"]["a_id"]), ("Address", "0000000002"))

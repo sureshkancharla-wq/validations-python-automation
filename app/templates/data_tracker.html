@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Data Tracker — SAP Data Validation</title>
+  <style>
+    :root {
+      --sap-blue: #0854A0; --sap-blue-dark: #063b75; --sap-blue-pale: #e8f1fb;
+      --success: #107E3E; --success-pale: #e6f4ec;
+      --warning: #DF6E0C; --warning-pale: #fdf1e5;
+      --danger: #B00020; --danger-pale: #fbe8eb;
+      --bg: #F5F6F7; --surface: #fff; --border: #D1D5DB; --border-light: #E9ECEF;
+      --text: #1D2D3E; --text-muted: #556B82;
+      --radius: 8px; --radius-lg: 12px;
+      --shadow: 0 1px 4px rgba(0,0,0,.08), 0 2px 12px rgba(0,0,0,.06);
+      --font: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--font); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+    #navbar { height: 56px; background: var(--sap-blue); color: #fff; display: flex; align-items: center; gap: 1rem; padding: 0 1rem;
+      box-shadow: 0 2px 8px rgba(0,0,0,.2); position: sticky; top: 0; z-index: 50; }
+    .nav-brand { display: flex; align-items: center; gap: .5rem; font-weight: 600; white-space: nowrap; }
+    .nav-divider { width: 1px; height: 24px; background: rgba(255,255,255,.2); }
+    .nav-page-tabs { display: flex; align-self: stretch; overflow-x: auto; }
+    .nav-page-tab { display: flex; align-items: center; gap: .32rem; padding: 0 .85rem; font-size: .82rem; font-weight: 500;
+      color: rgba(255,255,255,.55); text-decoration: none; border-bottom: 2.5px solid transparent; white-space: nowrap; }
+    .nav-page-tab.active { color: #fff; border-bottom-color: #fff; }
+    .nav-page-tab:hover:not(.active) { color: rgba(255,255,255,.85); }
+    .project-chip { font-size: .72rem; font-weight: 600; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.25); border-radius: 20px; padding: .2rem .65rem; white-space: nowrap; }
+
+    main { max-width: 1400px; margin: 0 auto; padding: 1.25rem; display: flex; flex-direction: column; gap: 1rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+    .card-head { display: flex; align-items: center; gap: .5rem; padding: .8rem 1rem; border-bottom: 1px solid var(--border-light); flex-wrap: wrap; }
+    .card-head h3 { font-size: .95rem; font-weight: 700; }
+    .card-body { padding: 1rem; }
+    .muted { color: var(--text-muted); font-size: .8rem; }
+    .hide { display: none !important; }
+    .grow { flex: 1; }
+    .btn { display: inline-flex; align-items: center; gap: .35rem; border-radius: var(--radius); padding: .45rem 1rem; font-size: .84rem;
+      font-weight: 600; cursor: pointer; border: 1px solid transparent; font-family: var(--font); transition: all .15s; text-decoration: none; white-space: nowrap; }
+    .btn-primary { background: var(--sap-blue); color: #fff; }
+    .btn-primary:hover { background: var(--sap-blue-dark); }
+    .btn-secondary { background: var(--surface); color: var(--sap-blue); border-color: var(--sap-blue); }
+    .btn-secondary:hover { background: var(--sap-blue-pale); }
+    .btn-ghost { background: none; color: var(--text-muted); border-color: var(--border); }
+    .btn-ghost:hover { color: var(--text); background: #f3f5f8; }
+    .btn-danger { background: none; color: var(--danger); border-color: #e7b7c0; }
+    .btn-sm { padding: .25rem .6rem; font-size: .76rem; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .spin { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; display: inline-block; }
+    .spin.dark { border-color: #c9d6e6; border-top-color: var(--sap-blue); }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    input, select, textarea { padding: .4rem .55rem; border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: .84rem; background: #fff; color: var(--text); }
+    textarea { resize: vertical; width: 100%; }
+    label.f { display: flex; flex-direction: column; gap: .25rem; font-size: .8rem; font-weight: 600; }
+    label.f span.muted { font-weight: 400; }
+    .row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+
+    .list { display: flex; flex-direction: column; gap: .4rem; }
+    .item { display: flex; align-items: center; gap: .75rem; padding: .55rem .75rem; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+    .item:hover { background: #f8fafc; }
+    .item.on { border-color: var(--sap-blue); background: var(--sap-blue-pale); }
+    .item .name { font-weight: 600; }
+    .item .meta { margin-left: auto; white-space: nowrap; }
+    .tag { font-size: .68rem; font-weight: 700; padding: .1rem .5rem; border-radius: 10px; background: var(--sap-blue-pale); color: var(--sap-blue); white-space: nowrap; }
+    .tag.warn { background: var(--warning-pale); color: var(--warning); }
+    .drop { border: 1.5px dashed var(--border); border-radius: var(--radius); padding: 1rem; text-align: center; color: var(--text-muted); font-size: .82rem; cursor: pointer; }
+    .drop.over, .drop.has { border-color: var(--sap-blue); background: var(--sap-blue-pale); color: var(--sap-blue); }
+    .or { text-align: center; color: var(--text-muted); font-size: .75rem; font-weight: 700; letter-spacing: .08em; }
+    .notice { padding: .6rem .85rem; border-radius: var(--radius); background: var(--sap-blue-pale); border: 1px solid #c4d9ef; font-size: .82rem; }
+    .notice.warn { background: var(--warning-pale); border-color: #f2cfa9; }
+    .notice ul { margin: .3rem 0 0 1.1rem; }
+
+    .title-input { font-size: 1.05rem; font-weight: 700; border: 1px dashed transparent; padding: .15rem .35rem; min-width: 18rem; }
+    .title-input:hover, .title-input:focus { border-color: var(--border); }
+    .save-state { font-size: .75rem; color: var(--text-muted); }
+    .save-state.err { color: var(--danger); font-weight: 600; }
+
+    .q { border: 1px solid var(--border-light); border-radius: var(--radius); padding: .6rem .7rem; display: flex; flex-direction: column; gap: .35rem; }
+    .q b { font-size: .85rem; }
+    .chips { display: flex; gap: .3rem; flex-wrap: wrap; }
+    .chip { font-size: .74rem; padding: .12rem .55rem; border: 1px solid var(--border); border-radius: 12px; cursor: pointer; background: #fff; }
+    .chip:hover { border-color: var(--sap-blue); color: var(--sap-blue); }
+    .chip.on { background: var(--sap-blue); color: #fff; border-color: var(--sap-blue); }
+    .q-done { font-size: .78rem; color: var(--text-muted); }
+    .q-done b { font-weight: 600; color: var(--text); }
+
+    .tabs { display: flex; gap: .25rem; flex-wrap: wrap; align-items: center; padding: .6rem 1rem 0; border-bottom: 1px solid var(--border-light); }
+    .tab { padding: .4rem .85rem; font-size: .82rem; font-weight: 600; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; cursor: pointer; color: var(--text-muted); }
+    .tab.on { background: #fff; border-color: var(--border-light); color: var(--sap-blue); margin-bottom: -1px; }
+    .tab .n { font-weight: 400; font-size: .72rem; color: var(--text-muted); margin-left: .25rem; }
+    .summary { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; font-size: .76rem; }
+    .pill { padding: .12rem .55rem; border-radius: 10px; border: 1px solid rgba(0,0,0,.06); white-space: nowrap; }
+
+    .tbl-wrap { overflow: auto; max-height: 68vh; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { border-collapse: collapse; font-size: .8rem; min-width: 100%; }
+    thead th { position: sticky; top: 0; z-index: 2; background: var(--sap-blue); color: #fff; font-size: .72rem; font-weight: 700;
+      padding: .45rem .5rem; text-align: left; white-space: nowrap; cursor: pointer; border-right: 1px solid rgba(255,255,255,.15); }
+    thead th:hover { background: var(--sap-blue-dark); }
+    thead th .ty { font-weight: 400; opacity: .7; font-size: .64rem; margin-left: .3rem; }
+    thead th.on { background: #0a3f78; box-shadow: inset 0 -3px 0 #ffd15c; }
+    thead th.add { background: #2f6fb0; text-align: center; }
+    tbody td { border-bottom: 1px solid var(--border-light); border-right: 1px solid var(--border-light); padding: 0; vertical-align: top; }
+    tbody td.rn { padding: .35rem .4rem; color: var(--text-muted); font-size: .7rem; text-align: right; background: #fafbfc; white-space: nowrap; }
+    tbody td input, tbody td select, tbody td textarea { border: none; border-radius: 0; width: 100%; padding: .38rem .45rem; font-size: .8rem; background: transparent; min-width: 6rem; }
+    tbody td:nth-child(2) textarea, tbody td:nth-child(2) input { min-width: 13rem; }
+    tbody td textarea { resize: none; overflow: hidden; min-height: 2rem; display: block; }
+    tbody td input:focus, tbody td select:focus, tbody td textarea:focus { outline: 2px solid var(--sap-blue); outline-offset: -2px; background: #fff; }
+    tbody td input[type=checkbox] { width: auto; min-width: 0; margin: .5rem; }
+    tbody td .pc { display: flex; align-items: center; }
+    tbody td .pc span { color: var(--text-muted); padding-right: .4rem; font-size: .75rem; }
+    .x { border: none; background: none; color: var(--text-muted); cursor: pointer; font-size: 1rem; line-height: 1; padding: 0 .2rem; }
+    .x:hover { color: var(--danger); }
+
+    .coled { border: 1px solid #c4d9ef; background: #f7fbff; border-radius: var(--radius); padding: .8rem; display: grid; grid-template-columns: 1.2fr 1fr 1.6fr; gap: .75rem; }
+    @media (max-width: 900px) { .coled { grid-template-columns: 1fr; } }
+    .coled .acts { grid-column: 1 / -1; display: flex; gap: .5rem; flex-wrap: wrap; }
+    .hist { display: flex; flex-direction: column; gap: .3rem; max-height: 300px; overflow: auto; }
+    .hist div { display: flex; gap: .6rem; align-items: center; font-size: .78rem; padding: .3rem .4rem; border-bottom: 1px solid var(--border-light); }
+    #toast { position: fixed; bottom: 1.25rem; right: 1.25rem; display: flex; flex-direction: column; gap: .5rem; z-index: 999; max-width: 420px; }
+    .toast { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--sap-blue); border-radius: var(--radius); padding: .65rem .9rem; font-size: .82rem; box-shadow: var(--shadow); }
+    .toast.error { border-left-color: var(--danger); }
+    .toast.success { border-left-color: var(--success); }
+  </style>
+</head>
+<body>
+<header id="navbar">
+  <div class="nav-brand">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+    Data Tracker
+  </div>
+  <div class="nav-divider"></div>
+  <nav class="nav-page-tabs">
+    <a href="/" class="nav-page-tab">Data Validation</a>
+    <a href="/sap-rules" class="nav-page-tab">SAP Rules</a>
+    <a href="/data-profiling" class="nav-page-tab">Data Profiling</a>
+    <a href="/normalize" class="nav-page-tab">Normalize</a>
+    <a href="/cross-match" class="nav-page-tab">Cross-system match</a>
+    <a href="/data-tracker" class="nav-page-tab active">Data Tracker</a>
+    <a href="/excel-to-postgres" class="nav-page-tab">Excel → PostgreSQL</a>
+    <a href="/validate" class="nav-page-tab">Run Validation</a>
+  </nav>
+  <div class="nav-divider"></div>
+  <span class="project-chip" id="project-chip" title="Active project (switch it on the SAP Rules page)">Project: …</span>
+</header>
+
+<main>
+  <!-- Trackers of the project -->
+  <section class="card">
+    <div class="card-head">
+      <h3>Trackers of this project</h3>
+      <span class="muted" id="ai-state"></span>
+      <span class="grow"></span>
+      <button class="btn btn-primary btn-sm" onclick="showNew(true)">+ New tracker</button>
+    </div>
+    <div class="card-body">
+      <div class="list" id="list"><span class="muted">Loading…</span></div>
+    </div>
+  </section>
+
+  <!-- New tracker -->
+  <section class="card hide" id="new-card">
+    <div class="card-head"><h3>New tracker</h3><span class="grow"></span><button class="x" title="Close" onclick="showNew(false)">×</button></div>
+    <div class="card-body" style="display:flex;flex-direction:column;gap:1rem">
+      <label class="f">Name <input id="new-name" placeholder="e.g. Customer & vendor migration tracker" /></label>
+      <div class="grid2">
+        <div style="display:flex;flex-direction:column;gap:.5rem">
+          <label class="f">Describe what to track <span class="muted">The assistant builds the sheets, columns and rows from this, and asks about anything unclear.</span>
+            <textarea id="new-purpose" rows="7" placeholder="e.g. ECC to S/4HANA migration for 3 company codes. Objects: customers (business partner), vendors, materials, open AR/AP items. Two mock loads and a dress rehearsal before cutover in March. Track per object: owners, status per phase, record counts loaded and reconciled, sign-off. Also an issue log."></textarea>
+          </label>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:.5rem">
+          <span class="f" style="font-size:.8rem;font-weight:600">Start from an old tracker or template <span class="muted" style="font-weight:400">(optional) — from another project: it is recreated here the same way and adapted to this project.</span></span>
+          <div class="drop" id="drop" onclick="$('new-file').click()">Drop an .xlsx / .csv tracker here, or click to choose</div>
+          <input type="file" id="new-file" accept=".xlsx,.xlsm,.csv" class="hide" onchange="pickFile(this.files[0])" />
+          <label class="row" style="font-size:.82rem"><input type="checkbox" id="new-keep" /> Keep the rows of the old tracker <span class="muted">(otherwise only its structure, dropdowns and colours)</span></label>
+        </div>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" id="create-btn" onclick="createTracker()">Create tracker</button>
+        <span class="muted" id="create-state"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- The open tracker -->
+  <div id="tracker" class="hide" style="display:flex;flex-direction:column;gap:1rem">
+    <section class="card">
+      <div class="card-head">
+        <input class="title-input" id="t-name" onchange="setName(this.value)" />
+        <span class="save-state" id="save-state"></span>
+        <span class="grow"></span>
+        <button class="btn btn-ghost btn-sm" onclick="toggleHistory()">History</button>
+        <a class="btn btn-secondary btn-sm" id="t-excel" href="#">⇩ Excel</a>
+        <button class="btn btn-danger btn-sm" onclick="deleteTracker()">Delete</button>
+      </div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:.6rem">
+        <div id="notice"></div>
+        <label class="f">What this tracker is for <textarea id="t-purpose" rows="2" onchange="setPurpose(this.value)" placeholder="Scope, systems, phases… the assistant uses it."></textarea></label>
+        <div id="history" class="hide"></div>
+      </div>
+    </section>
+
+    <!-- Assistant -->
+    <section class="card">
+      <div class="card-head"><h3>Assistant</h3><span class="muted">answers your questions here and changes the tracker; every change can be undone in History</span></div>
+      <div class="card-body grid2">
+        <div style="display:flex;flex-direction:column;gap:.5rem">
+          <div class="sub muted" style="font-weight:700;text-transform:uppercase;font-size:.72rem;letter-spacing:.04em">Questions from the assistant</div>
+          <div id="questions" style="display:flex;flex-direction:column;gap:.5rem"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:.5rem">
+          <div class="sub muted" style="font-weight:700;text-transform:uppercase;font-size:.72rem;letter-spacing:.04em">Ask for a change</div>
+          <textarea id="instruction" rows="4" placeholder="e.g. Add a Mock 3 column after Mock 2. Add rows for Fixed assets and Bank master. Make Severity a coloured status. Rename 'Comments' to 'Remarks'."></textarea>
+          <div class="row">
+            <button class="btn btn-primary" id="ask-btn" onclick="askAssistant()">Update tracker</button>
+            <span class="muted" id="ask-state"></span>
+          </div>
+          <div id="last-change"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sheets -->
+    <section class="card">
+      <div class="tabs" id="tabs"></div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:.7rem">
+        <div class="row">
+          <span class="muted" id="sheet-desc"></span>
+          <span class="grow"></span>
+          <input type="search" id="search" placeholder="Search rows…" oninput="M.q = this.value; renderGrid()" style="width:14rem" />
+          <button class="btn btn-ghost btn-sm" onclick="renameSheet()">Rename sheet</button>
+          <button class="btn btn-ghost btn-sm" onclick="removeSheet()">Delete sheet</button>
+        </div>
+        <div class="summary" id="summary"></div>
+        <div id="coled"></div>
+        <div class="tbl-wrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+        <div class="row">
+          <button class="btn btn-secondary btn-sm" onclick="addRow()">+ Row</button>
+          <span class="muted" id="rows-note"></span>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<div id="toast"></div>
+
+<script>
+let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
+const M = { list: [], doc: null, sheet: 0, ai: false, types: {}, q: '', col: null, file: null, answers: {}, saving: false, dirty: false, busy: false, outcome: null };
+const TYPES = ['text', 'number', 'percent', 'date', 'status', 'choice', 'person', 'check'];
+const MAX_RENDER = 1000;
+const $ = id => document.getElementById(id);
+function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function toast(msg, type = 'info') {
+  const t = document.createElement('div'); t.className = `toast ${type}`; t.textContent = msg;
+  $('toast').appendChild(t); setTimeout(() => t.remove(), 6000);
+}
+async function api(url, opts = {}) {
+  const r = await fetch(url, opts);
+  let body = null;
+  try { body = await r.json(); } catch (_) { throw new Error(`server answered HTTP ${r.status}`); }
+  if (!r.ok || body.status === 'error') { const e = new Error(body.detail || body.message || `HTTP ${r.status}`); e.status = r.status; throw e; }
+  return body;
+}
+const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const uid = () => Math.random().toString(16).slice(2, 10);
+const sheet = () => M.doc?.sheets[M.sheet];
+const when = iso => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); };
+
+// ── List and creation ──────────────────────────────────────────────────────
+async function loadList() {
+  const r = await api('/tracker/list?project_id=' + encodeURIComponent(PROJECT_ID));
+  M.list = r.data || []; M.ai = r.ai; M.types = r.types || {};
+  $('ai-state').textContent = M.ai ? '· AI assistant ready' : '· AI assistant not configured (.env): trackers start from the template or the standard one';
+  renderList();
+  if (!M.list.length) showNew(true);
+}
+function renderList() {
+  $('list').innerHTML = M.list.length ? M.list.map(t => `<div class="item ${M.doc?.id === t.id ? 'on' : ''}" onclick="openTracker('${t.id}')">
+      <span class="name">${esc(t.name)}</span>
+      <span class="muted">${t.sheets.map(esc).join(' · ')}</span>
+      ${t.open_questions ? `<span class="tag warn">${t.open_questions} open question${t.open_questions > 1 ? 's' : ''}</span>` : ''}
+      <span class="meta muted">${t.rows.toLocaleString()} rows · ${esc(when(t.updated))}</span></div>`).join('')
+    : '<span class="muted">No tracker yet for this project. Create one below.</span>';
+}
+function showNew(on) { $('new-card').classList.toggle('hide', !on); if (on) $('new-name').focus(); }
+function pickFile(f) {
+  M.file = f || null;
+  $('drop').classList.toggle('has', !!f);
+  $('drop').textContent = f ? `${f.name} — it will be recreated here (click to choose another)` : 'Drop an .xlsx / .csv tracker here, or click to choose';
+  if (f && !$('new-name').value) $('new-name').value = f.name.replace(/\.[^.]+$/, '');
+}
+(() => {
+  const d = $('drop');
+  d.addEventListener('dragover', e => { e.preventDefault(); d.classList.add('over'); });
+  d.addEventListener('dragleave', () => d.classList.remove('over'));
+  d.addEventListener('drop', e => { e.preventDefault(); d.classList.remove('over'); pickFile(e.dataTransfer.files[0]); });
+})();
+async function createTracker() {
+  const purpose = $('new-purpose').value.trim();
+  if (!purpose && !M.file && !confirm('No description and no template: start from the standard SAP data-migration tracker?')) return;
+  const fd = new FormData();
+  fd.append('name', $('new-name').value.trim()); fd.append('project_id', PROJECT_ID); fd.append('purpose', purpose);
+  fd.append('keep_rows', $('new-keep').checked ? 'true' : 'false');
+  if (M.file) fd.append('file', M.file);
+  const btn = $('create-btn'); btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span> Creating…';
+  $('create-state').textContent = M.ai ? 'The assistant is building the tracker — this can take up to a minute.' : '';
+  try {
+    const r = await api('/tracker/create', { method: 'POST', body: fd });
+    M.outcome = r.outcome;
+    $('new-name').value = ''; $('new-purpose').value = ''; $('new-keep').checked = false; pickFile(null);
+    showNew(false);
+    setDoc(r.data, 0);
+    await loadList();
+    toast('Tracker created' + (r.outcome?.questions_added ? ` — the assistant has ${r.outcome.questions_added} question(s) for you` : ''), 'success');
+  } catch (e) { toast(e.message, 'error'); }
+  finally { btn.disabled = false; btn.textContent = 'Create tracker'; $('create-state').textContent = ''; }
+}
+
+// ── One tracker ────────────────────────────────────────────────────────────
+async function openTracker(id) {
+  if (M.dirty) await saveNow();
+  try { const r = await api('/tracker/' + id); M.outcome = null; setDoc(r.data, 0); renderList(); }
+  catch (e) { toast(e.message, 'error'); }
+}
+function setDoc(doc, sheetIndex) {
+  M.doc = doc; M.sheet = Math.min(sheetIndex ?? M.sheet, Math.max(0, doc.sheets.length - 1)); M.col = null; M.answers = {};
+  $('tracker').classList.remove('hide');
+  $('t-excel').href = `/tracker/${doc.id}/excel`;
+  setSaveState('');
+  render();
+}
+function render() {
+  const d = M.doc;
+  $('t-name').value = d.name; $('t-purpose').value = d.purpose || '';
+  renderNotice(); renderQuestions(); renderLastChange(); renderTabs(); renderGrid();
+}
+function renderNotice() {
+  const o = M.outcome;
+  if (!o) { $('notice').innerHTML = ''; return; }
+  const changes = (o.changes || []).slice(0, 12);
+  $('notice').innerHTML = `<div class="notice ${o.notice ? 'warn' : ''}">${o.summary ? `<b>Assistant:</b> ${esc(o.summary)}` : ''}
+      ${o.notice ? `<div>${esc(o.notice)}</div>` : ''}
+      ${changes.length ? `<ul>${changes.map(c => `<li>${esc(c)}</li>`).join('')}${o.changes.length > 12 ? `<li>… and ${o.changes.length - 12} more</li>` : ''}</ul>` : ''}</div>`;
+}
+function renderQuestions() {
+  const qs = M.doc.questions || [];
+  const open = qs.filter(q => q.status === 'open');
+  const done = qs.filter(q => q.status !== 'open').slice(-6).reverse();
+  $('questions').innerHTML = (open.length ? open.map(q => {
+    const val = M.answers[q.id] ?? '';
+    const picked = new Set(val.split(',').map(s => s.trim()).filter(Boolean));
+    return `<div class="q"><b>${esc(q.question)}</b>${q.why ? `<span class="muted">${esc(q.why)}</span>` : ''}
+      ${q.choices?.length ? `<div class="chips">${q.choices.map(c => `<span class="chip ${picked.has(c) ? 'on' : ''}" onclick="pickChoice('${q.id}', ${JSON.stringify(c).replace(/"/g, '&quot;')})">${esc(c)}</span>`).join('')}</div>` : ''}
+      <div class="row"><input class="grow" id="ans-${q.id}" value="${esc(val)}" placeholder="Your answer" oninput="M.answers['${q.id}'] = this.value" onkeydown="if (event.key === 'Enter') askAssistant()" />
+      <button class="btn btn-ghost btn-sm" title="Not relevant: do not ask again" onclick="skipQuestion('${q.id}')">Skip</button></div></div>`;
+  }).join('') : `<span class="muted">${M.ai ? 'No open questions. Ask for a change on the right whenever you need one.' : 'The AI assistant is not configured, so it cannot ask questions.'}</span>`)
+    + (done.length ? `<div style="margin-top:.3rem">${done.map(q => `<div class="q-done">✓ ${esc(q.question)} — <b>${esc(q.answer || '')}</b></div>`).join('')}</div>` : '');
+}
+function pickChoice(qid, c) {
+  const cur = (M.answers[qid] || '').split(',').map(s => s.trim()).filter(Boolean);
+  const i = cur.indexOf(c);
+  if (i >= 0) cur.splice(i, 1); else cur.push(c);
+  M.answers[qid] = cur.join(', ');
+  renderQuestions();
+}
+function renderLastChange() {
+  const last = [...(M.doc.log || [])].reverse().find(l => l.by === 'ai');
+  $('last-change').innerHTML = last && !M.outcome ? `<div class="muted">Last change by the assistant (${esc(when(last.at))}): ${esc(last.note)}</div>` : '';
+}
+async function askAssistant() {
+  const answers = Object.fromEntries(Object.entries(M.answers).filter(([, v]) => v.trim()));
+  const instruction = $('instruction').value.trim();
+  if (!Object.keys(answers).length && !instruction) { toast('Answer a question or describe the change you want.', 'error'); return; }
+  if (!M.ai) { toast('The AI assistant is not configured in .env.', 'error'); return; }
+  if (M.dirty || M.saving) await saveNow();
+  const btn = $('ask-btn'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Working…';
+  $('ask-state').textContent = 'The assistant is changing the tracker…';
+  try {
+    const r = await api(`/tracker/${M.doc.id}/assistant`, json({ answers, instruction, version: M.doc.version }));
+    M.outcome = r.outcome; $('instruction').value = '';
+    const name = sheet()?.name;
+    setDoc(r.data, Math.max(0, r.data.sheets.findIndex(s => s.name === name)));
+    loadList();
+    toast(r.outcome.summary || 'Tracker updated', 'success');
+  } catch (e) { toast(e.message, 'error'); if (e.status === 409) reloadDoc(); }
+  finally { btn.disabled = false; btn.textContent = 'Update tracker'; $('ask-state').textContent = ''; }
+}
+async function skipQuestion(qid) {
+  if (M.dirty || M.saving) await saveNow();
+  try { const r = await api(`/tracker/${M.doc.id}/questions/${qid}/dismiss`, { method: 'POST' }); M.doc = r.data; delete M.answers[qid]; renderQuestions(); loadList(); }
+  catch (e) { toast(e.message, 'error'); }
+}
+async function reloadDoc() {
+  try { const r = await api('/tracker/' + M.doc.id); M.dirty = false; setDoc(r.data, M.sheet); toast('Reloaded the latest version.'); } catch (e) { toast(e.message, 'error'); }
+}
+
+// ── Saving the user's edits ────────────────────────────────────────────────
+let saveTimer = null;
+function changed(note) {
+  M.dirty = true; M.note = note || 'edited';
+  setSaveState('Unsaved changes…');
+  clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 900);
+}
+function setSaveState(text, err) { const s = $('save-state'); s.textContent = text; s.classList.toggle('err', !!err); }
+async function saveNow() {
+  clearTimeout(saveTimer);
+  if (M.saving) { await M.saving; if (!M.dirty) return; }
+  if (!M.dirty || !M.doc) return;
+  const doc = M.doc; M.dirty = false;
+  setSaveState('Saving…');
+  M.saving = (async () => {
+    try {
+      const r = await api('/tracker/' + doc.id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doc, version: doc.version, note: M.note }) });
+      if (M.doc === doc) { doc.version = r.data.version; mergeOptions(r.data); }
+      setSaveState('Saved ✓');
+    } catch (e) {
+      M.dirty = true;
+      setSaveState(e.status === 409 ? 'Changed elsewhere — reload' : 'Not saved: ' + e.message, true);
+      if (e.status === 409 && confirm('This tracker was changed elsewhere. Load the latest version? (your last edits here are lost)')) { M.dirty = false; reloadDoc(); }
+    } finally { M.saving = false; }
+  })();
+  await M.saving;
+}
+// the server adds a value typed in a list column to its options: take them over without redrawing the grid
+function mergeOptions(saved) {
+  saved.sheets.forEach((s, i) => { const mine = M.doc.sheets[i]; if (!mine) return;
+    s.columns.forEach(c => { const m = mine.columns.find(x => x.key === c.key); if (m) m.options = c.options; }); });
+}
+window.addEventListener('beforeunload', e => { if (M.dirty) { saveNow(); e.preventDefault(); e.returnValue = ''; } });
+function setName(v) { M.doc.name = v.trim() || M.doc.name; changed('renamed'); const t = M.list.find(x => x.id === M.doc.id); if (t) { t.name = M.doc.name; renderList(); } }
+function setPurpose(v) { M.doc.purpose = v; changed('purpose'); }
+
+// ── Sheets ─────────────────────────────────────────────────────────────────
+function renderTabs() {
+  $('tabs').innerHTML = M.doc.sheets.map((s, i) => `<span class="tab ${i === M.sheet ? 'on' : ''}" onclick="openSheet(${i})">${esc(s.name)}<span class="n">${s.rows.length}</span></span>`).join('')
+    + `<span class="tab" title="Add a sheet" onclick="addSheet()">+ Sheet</span>`;
+  const s = sheet();
+  $('sheet-desc').textContent = s?.description || '';
+}
+function openSheet(i) { M.sheet = i; M.col = null; M.q = ''; $('search').value = ''; renderTabs(); renderGrid(); }
+function addSheet() {
+  const name = (prompt('Name of the new sheet', 'New sheet') || '').trim().slice(0, 31);
+  if (!name) return;
+  if (M.doc.sheets.some(s => s.name.toLowerCase() === name.toLowerCase())) { toast('A sheet with this name exists.', 'error'); return; }
+  M.doc.sheets.push({ id: uid().slice(0, 6), name, description: '', columns: [{ key: uid().slice(0, 6), name: 'Item', type: 'text', options: [], width: 0, help: '' }], rows: [] });
+  M.sheet = M.doc.sheets.length - 1; changed('sheet added'); renderTabs(); renderGrid();
+}
+function renameSheet() {
+  const s = sheet(); if (!s) return;
+  const name = (prompt('New name of the sheet', s.name) || '').trim().slice(0, 31);
+  if (!name || name === s.name) return;
+  s.name = name; changed('sheet renamed'); renderTabs();
+}
+function removeSheet() {
+  const s = sheet(); if (!s) return;
+  if (!confirm(`Delete the sheet "${s.name}" and its ${s.rows.length} rows? (History can bring it back)`)) return;
+  M.doc.sheets.splice(M.sheet, 1); M.sheet = Math.max(0, M.sheet - 1); changed('sheet deleted'); renderTabs(); renderGrid();
+}
+
+// ── Grid ───────────────────────────────────────────────────────────────────
+const optColour = (col, v) => col.options.find(o => o.label === v)?.color || '';
+function renderSummary() {
+  const s = sheet();
+  const cols = s ? s.columns.filter(c => c.type === 'status') : [];
+  $('summary').innerHTML = cols.slice(0, 3).map(c => {
+    const counts = {};
+    s.rows.forEach(r => { const v = r[c.key] || '(empty)'; counts[v] = (counts[v] || 0) + 1; });
+    const order = [...c.options.map(o => o.label).filter(l => counts[l]), ...Object.keys(counts).filter(k => !c.options.some(o => o.label === k))];
+    return order.length ? `<b style="margin-right:.2rem">${esc(c.name)}:</b>${order.map(l => `<span class="pill" style="background:${optColour(c, l) || '#f3f5f8'}">${esc(l)} ${counts[l]}</span>`).join('')}<span style="width:1rem"></span>` : '';
+  }).join('');
+}
+function cellHtml(col, r) {
+  const v = r[col.key], id = `data-r="${r._id}" data-c="${col.key}"`;
+  switch (col.type) {
+    case 'number': return `<input type="number" step="any" ${id} value="${v ?? ''}" />`;
+    case 'percent': return `<div class="pc"><input type="number" step="any" min="0" max="100" ${id} value="${v ?? ''}" /><span>%</span></div>`;
+    case 'date': return /^\d{4}-\d\d-\d\d$/.test(v || '') || !v ? `<input type="date" ${id} value="${v ?? ''}" />` : `<input ${id} value="${esc(v)}" title="Not a date: type it as YYYY-MM-DD" />`;
+    case 'check': return `<input type="checkbox" ${id} ${v === true ? 'checked' : ''} />`;
+    case 'status': case 'choice': {
+      const known = col.options.some(o => o.label === v);
+      return `<select ${id} style="background:${optColour(col, v) || 'transparent'}"><option value=""></option>${col.options.map(o => `<option ${o.label === v ? 'selected' : ''} style="background:${o.color || '#fff'}">${esc(o.label)}</option>`).join('')}${v && !known ? `<option selected>${esc(v)}</option>` : ''}<option value="__new">+ new value…</option></select>`;
+    }
+    default: return `<textarea rows="1" ${id}>${esc(v ?? '')}</textarea>`;
+  }
+}
+function visibleRows() {
+  const s = sheet(); const q = M.q.trim().toLowerCase();
+  const rows = q ? s.rows.filter(r => s.columns.some(c => String(r[c.key] ?? '').toLowerCase().includes(q))) : s.rows;
+  return rows;
+}
+function renderGrid() {
+  const s = sheet();
+  renderSummary();
+  if (!s) { $('thead').innerHTML = ''; $('tbody').innerHTML = '<tr><td class="muted" style="padding:1rem">No sheet. Add one, or ask the assistant.</td></tr>'; $('coled').innerHTML = ''; return; }
+  $('thead').innerHTML = `<tr><th style="width:3rem">#</th>${s.columns.map(c => `<th class="${M.col === c.key ? 'on' : ''}" title="${esc(c.help || 'Click to change this column')}" onclick="editColumn('${c.key}')" style="${c.width ? `min-width:${Math.round(c.width * 7)}px` : ''}">${esc(c.name)}<span class="ty">${c.type}</span></th>`).join('')}<th class="add" title="Add a column" onclick="addColumn()">+</th></tr>`;
+  const rows = visibleRows();
+  $('tbody').innerHTML = rows.slice(0, MAX_RENDER).map(r => `<tr><td class="rn">${s.rows.indexOf(r) + 1}<button class="x" title="Delete row" onclick="deleteRow('${r._id}')">×</button></td>${s.columns.map(c => `<td>${cellHtml(c, r)}</td>`).join('')}<td></td></tr>`).join('')
+    || `<tr><td colspan="${s.columns.length + 2}" class="muted" style="padding:1rem">${M.q ? 'No row matches the search.' : 'No rows yet: add one, or ask the assistant to fill the sheet.'}</td></tr>`;
+  $('rows-note').textContent = rows.length > MAX_RENDER ? `Showing the first ${MAX_RENDER} of ${rows.length} rows: search to find the others.` : `${s.rows.length} row${s.rows.length === 1 ? '' : 's'}`;
+  $('tbody').querySelectorAll('textarea').forEach(fit);
+  renderColumnEditor();
+}
+function fit(t) { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 160) + 'px'; }
+$('tbody').addEventListener('input', e => { if (e.target.tagName === 'TEXTAREA') fit(e.target); });
+$('tbody').addEventListener('change', e => {
+  const el = e.target, s = sheet();
+  const r = s.rows.find(x => x._id === el.dataset.r), c = s.columns.find(x => x.key === el.dataset.c);
+  if (!r || !c) return;
+  let v;
+  if (c.type === 'check') v = el.checked;
+  else if (c.type === 'number' || c.type === 'percent') v = el.value === '' ? null : Number(el.value);
+  else if ((c.type === 'status' || c.type === 'choice') && el.value === '__new') {
+    const label = (prompt(`New value for "${c.name}"`) || '').trim();
+    if (!label) { el.value = r[c.key] || ''; return; }
+    if (!c.options.some(o => o.label === label)) c.options.push({ label, color: '' });
+    v = label; r[c.key] = v; changed('cell'); renderGrid(); return;
+  }
+  else v = el.value.trim() || null;
+  r[c.key] = v;
+  if (c.type === 'status' || c.type === 'choice') { el.style.background = optColour(c, v) || 'transparent'; renderSummary(); }
+  changed('cell');
+});
+function addRow() {
+  const s = sheet(); if (!s) return;
+  const r = { _id: uid() }; s.rows.push(r); M.q = ''; $('search').value = '';
+  changed('row added'); renderGrid(); renderTabs();
+  const first = $('tbody').querySelector(`[data-r="${r._id}"]`); if (first) { first.focus(); first.scrollIntoView({ block: 'nearest' }); }
+}
+function deleteRow(id) {
+  const s = sheet(); const i = s.rows.findIndex(r => r._id === id);
+  if (i < 0) return;
+  s.rows.splice(i, 1); changed('row deleted'); renderGrid(); renderTabs();
+}
+
+// ── Column editor ──────────────────────────────────────────────────────────
+function addColumn() {
+  const s = sheet(); if (!s) return;
+  let name = 'New column', n = 2;
+  while (s.columns.some(c => c.name === name)) name = `New column ${n++}`;
+  const c = { key: uid().slice(0, 6), name, type: 'text', options: [], width: 0, help: '' };
+  s.columns.push(c); M.col = c.key; changed('column added'); renderGrid();
+  setTimeout(() => { const i = $('ce-name'); if (i) { i.focus(); i.select(); } }, 0);
+}
+function editColumn(key) { M.col = M.col === key ? null : key; renderGrid(); }
+function renderColumnEditor() {
+  const s = sheet(), c = s?.columns.find(x => x.key === M.col);
+  if (!c) { $('coled').innerHTML = ''; return; }
+  const opts = c.options.map(o => o.color ? `${o.label} | ${o.color}` : o.label).join('\n');
+  $('coled').innerHTML = `<div class="coled">
+    <label class="f">Column name <input id="ce-name" value="${esc(c.name)}" /></label>
+    <label class="f">Type <select id="ce-type" onchange="$('ce-opts-box').classList.toggle('hide', !['status','choice'].includes(this.value))">${TYPES.map(t => `<option value="${t}" ${t === c.type ? 'selected' : ''}>${esc(M.types[t] || t)}</option>`).join('')}</select></label>
+    <label class="f">Help text <input id="ce-help" value="${esc(c.help || '')}" placeholder="what goes in this column" /></label>
+    <label class="f ${['status', 'choice'].includes(c.type) ? '' : 'hide'}" id="ce-opts-box" style="grid-column:1 / -1">Values, one per line, in workflow order <span class="muted">optional colour after a bar: <code>Blocked | #F8D7DA</code> — status values get usual colours on their own</span>
+      <textarea id="ce-opts" rows="5">${esc(opts)}</textarea></label>
+    <div class="acts">
+      <button class="btn btn-primary btn-sm" onclick="applyColumn()">Apply</button>
+      <button class="btn btn-ghost btn-sm" onclick="moveColumn(-1)">◀ Move left</button>
+      <button class="btn btn-ghost btn-sm" onclick="moveColumn(1)">Move right ▶</button>
+      <span class="grow"></span>
+      <button class="btn btn-danger btn-sm" onclick="removeColumn()">Delete column</button>
+      <button class="btn btn-ghost btn-sm" onclick="M.col = null; renderGrid()">Close</button>
+    </div></div>`;
+}
+function applyColumn() {
+  const s = sheet(), c = s.columns.find(x => x.key === M.col); if (!c) return;
+  const name = $('ce-name').value.trim();
+  if (name && name !== c.name) {
+    if (s.columns.some(x => x !== c && x.name.toLowerCase() === name.toLowerCase())) { toast('Another column has this name.', 'error'); return; }
+    c.name = name;
+  }
+  c.type = $('ce-type').value; c.help = $('ce-help').value.trim();
+  if (['status', 'choice'].includes(c.type)) {
+    const seen = new Set();
+    c.options = $('ce-opts').value.split('\n').map(line => {
+      const [label, colour] = line.split('|').map(x => x.trim());
+      return { label: label || '', color: /^#?[0-9a-f]{6}$/i.test(colour || '') ? '#' + colour.replace('#', '').toUpperCase() : '' };
+    }).filter(o => o.label && !seen.has(o.label.toLowerCase()) && seen.add(o.label.toLowerCase()));
+    if (c.type === 'status') c.options.forEach(o => { if (!o.color) o.color = guessColour(o.label); });
+  } else c.options = [];
+  changed('column changed'); M.col = null; renderGrid();
+}
+function guessColour(label) {
+  const l = label.toLowerCase();
+  if (/block|fail|error|reject|overdue|critical|stuck|escalat/.test(l)) return '#F8D7DA';
+  if (/hold|wait|pending|delay|risk|partial|rework/.test(l)) return '#FFE8C2';
+  if (/done|complet|closed|loaded|signed|approved|reconcil|pass|ready|live|resolved/.test(l)) return '#D4EDDA';
+  if (/progress|ongoing|started|running|build|test|valid|cleans|extract|map|review|open/.test(l)) return '#D6E9FA';
+  return '#ECEFF3';
+}
+function moveColumn(d) {
+  const s = sheet(), i = s.columns.findIndex(x => x.key === M.col), j = i + d;
+  if (i < 0 || j < 0 || j >= s.columns.length) return;
+  [s.columns[i], s.columns[j]] = [s.columns[j], s.columns[i]]; changed('column moved'); renderGrid();
+}
+function removeColumn() {
+  const s = sheet(), c = s.columns.find(x => x.key === M.col); if (!c) return;
+  const filled = s.rows.filter(r => r[c.key] != null && r[c.key] !== '').length;
+  if (filled && !confirm(`Delete the column "${c.name}" and its ${filled} filled cells? (History can bring it back)`)) return;
+  s.columns = s.columns.filter(x => x !== c); s.rows.forEach(r => delete r[c.key]);
+  M.col = null; changed('column deleted'); renderGrid();
+}
+
+// ── History, delete ────────────────────────────────────────────────────────
+async function toggleHistory() {
+  const h = $('history');
+  if (!h.classList.contains('hide')) { h.classList.add('hide'); return; }
+  if (M.dirty || M.saving) await saveNow();
+  try {
+    const r = await api(`/tracker/${M.doc.id}/versions`);
+    h.innerHTML = `<div class="hist">${r.data.map(v => `<div><b>v${v.version}</b><span class="muted">${esc(when(v.at))}</span><span class="grow">${esc(v.note)}</span>${v.version === M.doc.version ? '<span class="tag">current</span>' : `<button class="btn btn-ghost btn-sm" onclick="restore(${v.version})">Restore</button>`}</div>`).join('')}</div>`;
+    h.classList.remove('hide');
+  } catch (e) { toast(e.message, 'error'); }
+}
+async function restore(v) {
+  if (!confirm(`Bring back version ${v}? The current state stays in History.`)) return;
+  try { const r = await api(`/tracker/${M.doc.id}/restore/${v}`, { method: 'POST' }); M.outcome = null; setDoc(r.data, M.sheet); $('history').classList.add('hide'); loadList(); toast(`Version ${v} restored`, 'success'); }
+  catch (e) { toast(e.message, 'error'); }
+}
+async function deleteTracker() {
+  if (!confirm(`Delete the tracker "${M.doc.name}" with all its versions? This cannot be undone.`)) return;
+  try { await api('/tracker/' + M.doc.id, { method: 'DELETE' }); M.doc = null; M.dirty = false; $('tracker').classList.add('hide'); await loadList(); toast('Tracker deleted', 'success'); }
+  catch (e) { toast(e.message, 'error'); }
+}
+
+(async () => {
+  try {
+    const projects = (await (await fetch('/rules/projects')).json()).data || [];
+    const p = projects.find(x => x.project_id === PROJECT_ID) || projects[0];
+    if (p && p.project_id !== PROJECT_ID) { PROJECT_ID = p.project_id; localStorage.setItem('sapActiveProject', PROJECT_ID); }
+    $('project-chip').textContent = 'Project: ' + (p?.name || '—');
+  } catch (_) {}
+  try { await loadList(); } catch (e) { toast(e.message, 'error'); }
+})();
+</script>
+</body>
+</html>
