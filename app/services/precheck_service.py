@@ -167,7 +167,21 @@ def run(
     if material and find_base_sheet(SourceWorkbook(frames)) is None:
         notes.append("Material pre-checks skipped: no sheet with a material number (MATNR) and material type (MTART) was found.")
         material = False
-    rules = RulesService().list_rules(project_id=project_id, domain=domain or None) if sap_rules else []
+    rules = pick_rules(project_id, domain, rule_sheets, rule_status, notes) if sap_rules else []
+    run_id = str(uuid.uuid4())[:12]
+    with tempfile.TemporaryDirectory(prefix="prechecks_", ignore_cleanup_errors=True) as folder:
+        precheck_store.save_run(run_id, project_id, profile_id, options,
+                                evaluate(run_id, frames, material, rules, folder, references=references))
+    return precheck_store.get_run(profile_id, project_id)
+
+
+def pick_rules(project_id: str, domain: str = "", rule_sheets: list[str] | None = None, rule_status: str = "active",
+               notes: list[str] | None = None) -> list[dict[str, Any]]:
+    """The saved SAP rules a run uses: of a domain (or all), of the picked rule sheets ("" = no sheet; None = all),
+    switched on, switched off or all. What was left out is said in `notes`."""
+    notes = notes if notes is not None else []
+    rule_status = rule_status if rule_status in RULE_STATUS else "active"
+    rules = RulesService().list_rules(project_id=project_id, domain=domain or None)
     if rule_sheets is not None and rules:
         wanted = {s.strip() for s in rule_sheets}
         groups = {(r.get("sheet_name") or "").strip() for r in rules}
@@ -188,11 +202,7 @@ def run(
             notes.append(f"Only the {len(rules)} switched-off (struck through) SAP rule{'s were' if len(rules) != 1 else ' was'} run.")
     elif off:
         notes.append(f"All saved SAP rules were run, including {off} switched off (struck through).")
-    if sap_rules and not rules:
+    if not rules:
         kind = "" if rule_status == "all" else RULE_STATUS[rule_status] + " "
         notes.append(f"No {kind}SAP rules found for this selection.")
-    run_id = str(uuid.uuid4())[:12]
-    with tempfile.TemporaryDirectory(prefix="prechecks_", ignore_cleanup_errors=True) as folder:
-        precheck_store.save_run(run_id, project_id, profile_id, options,
-                                evaluate(run_id, frames, material, rules, folder, references=references))
-    return precheck_store.get_run(profile_id, project_id)
+    return rules

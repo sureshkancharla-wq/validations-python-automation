@@ -116,6 +116,31 @@
     .x:hover { color: var(--danger); }
     .sub { font-size: .76rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
     .join { display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; font-size: .8rem; }
+    .ck-run { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; font-size: .82rem; margin-bottom: .6rem; }
+    .ck-run label { display: inline-flex; gap: .3rem; align-items: center; }
+    .ck-run .chip { cursor: pointer; }
+    .ck-sheets { position: relative; }
+    .ck-sheets summary { cursor: pointer; list-style: none; padding: .35rem .6rem; border: 1px solid var(--border); border-radius: 6px; background: #fff; font-size: .8rem; }
+    .ck-sheets-pop { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: 300px; max-height: 340px; overflow: auto; background: #fff;
+      border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: .5rem; }
+    .ck-sheets-pop label { display: flex; gap: .4rem; align-items: center; padding: .15rem 0; font-size: .78rem; }
+    .ck-sheets-pop .rows { margin-left: auto; color: var(--text-muted); font-size: .72rem; }
+    .ck-sheets-tools { display: flex; gap: .4rem; margin-bottom: .3rem; }
+    .ck-sheets-tools button { border: none; background: none; color: var(--sap-blue); cursor: pointer; font-size: .76rem; padding: 0; }
+    .ck-note { padding: .45rem .7rem; border-radius: var(--radius); font-size: .78rem; background: #f4f7fa; border: 1px solid var(--border-light); margin-bottom: .4rem; }
+    .ck-note.warn { background: var(--warning-pale); border-color: #f3c99b; }
+    .ckst { font-size: .68rem; font-weight: 700; padding: .1rem .45rem; border-radius: 10px; white-space: nowrap; }
+    .ckst.failed { background: var(--danger-pale); color: var(--danger); } .ckst.passed { background: var(--success-pale); color: var(--success); }
+    .ckst.not_run { background: #eef2f6; color: var(--text-muted); } .ckst.info { background: var(--sap-blue-pale); color: var(--sap-blue); }
+    .ck-table td { vertical-align: top; }
+    .ck-cond { font-family: Consolas, monospace; font-size: .7rem; color: var(--text-muted); }
+    .ck-link { border: none; background: none; color: var(--sap-blue); font-weight: 700; cursor: pointer; text-decoration: underline; padding: 0; font: inherit; }
+    .ck-chip { border: 1px solid var(--border); background: #fff; border-radius: 14px; padding: .2rem .65rem; font-size: .76rem; cursor: pointer; }
+    .ck-chip b { margin-left: .35rem; }
+    .ck-chip.on { border-color: var(--sap-blue); background: var(--sap-blue-pale); color: var(--sap-blue); }
+    #ck-dialog { width: min(1100px, 94vw); max-height: 88vh; margin: auto; padding: .8rem; border: 1px solid var(--border); border-radius: var(--radius); }
+    #ck-dialog::backdrop { background: rgba(0,0,0,.4); }
+    .ck-dialog-head { display: flex; gap: .6rem; align-items: center; justify-content: space-between; margin-bottom: .6rem; }
     .jc { margin-top: 1rem; border: 1px solid var(--border); border-radius: var(--radius); padding: .8rem; display: flex; flex-direction: column; gap: .7rem; }
     .jc-head { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; font-size: .85rem; }
     .jc-verdict { padding: .55rem .75rem; border-radius: var(--radius); font-size: .8rem; display: flex; flex-direction: column; gap: .25rem; }
@@ -450,7 +475,79 @@
     </div>
   </section>
 
-  <!-- 5. Search -->
+  <!-- 5. Run checks on the records to load -->
+  <section class="card hide" id="checks-card">
+    <div class="card-head">
+      <h3>5. Run checks</h3><span class="muted" id="ck-sub">— material pre-checks and SAP rules on the records to load, as Run checks in Data profiling</span>
+      <a class="btn btn-secondary btn-sm hide" style="margin-left:auto" id="ck-download">⇩ Checks report (Excel)</a>
+    </div>
+    <div class="card-body">
+      <div class="ck-run">
+        <span class="sub" style="margin-right:.2rem">Records</span>
+        <span class="chips" id="ck-outcomes"></span>
+      </div>
+      <div class="ck-run">
+        <label><input type="checkbox" id="ck-material" checked /> Material Master pre-checks</label>
+        <label><input type="checkbox" id="ck-rules" checked /> SAP rules</label>
+        <select id="ck-domain" aria-label="SAP rules domain" onchange="loadCkRuleSheets()"><option value="">All domains</option></select>
+        <select id="ck-rule-status" aria-label="Which SAP rules to run" onchange="renderCkSheets()" title="Rules switched off (struck through) in SAP Rules are normally not run">
+          <option value="active">Switched-on rules</option>
+          <option value="inactive">Switched-off rules only</option>
+          <option value="all">All rules (on and off)</option>
+        </select>
+        <details class="ck-sheets" id="ck-sheets">
+          <summary id="ck-sheets-label" title="Sheets the rules are filed under in SAP Rules">All rule sheets</summary>
+          <div class="ck-sheets-pop">
+            <div class="ck-sheets-tools"><button type="button" onclick="setCkSheets(true)">Select all</button><button type="button" onclick="setCkSheets(false)">Clear</button></div>
+            <div id="ck-sheets-list"><span class="muted">Loading…</span></div>
+            <p class="muted" style="font-size:.72rem;margin:.35rem 0 0">The sheets your rules are filed under in SAP Rules. Only rules of the ticked sheets are run; counts follow the rule filter on the left.</p>
+          </div>
+        </details>
+        <button class="btn btn-primary" id="ck-run-btn" onclick="runChecks()">Run checks</button>
+        <span class="muted" id="ck-status"></span>
+      </div>
+      <div class="progress hide" id="ck-progress">
+        <div class="progress-track"><div class="progress-fill" id="ck-progress-fill"></div></div>
+        <div class="progress-text"><span class="muted" id="ck-progress-msg"></span><span class="muted" id="ck-progress-pct"></span></div>
+      </div>
+      <div id="ck-notes"></div>
+      <div id="ck-results" class="hide">
+        <div class="chips" id="ck-chips" style="margin-bottom:.5rem"></div>
+        <div class="filters">
+          <select id="ck-source" aria-label="Check source" onchange="renderCkResults()">
+            <option value="">Pre-checks and rules</option><option value="precheck">Material pre-checks</option><option value="rule">SAP rules</option>
+          </select>
+          <input type="search" id="ck-search" aria-label="Search checks" placeholder="Search field, check, table or condition…" oninput="renderCkResults()" style="width:20rem" />
+        </div>
+        <div class="tbl-wrap" style="max-height:60vh">
+          <table class="ck-table">
+            <thead><tr><th>Status</th><th>ID</th><th>Field</th><th>Check</th><th>SAP Rules</th><th>Severity</th><th id="ck-th-table">Table</th>
+              <th class="num">Total</th><th class="num">Unique</th><th class="num">Errors</th><th>By material type / values</th></tr></thead>
+            <tbody id="ck-body"></tbody>
+          </table>
+        </div>
+        <div class="muted" id="ck-empty" style="padding:.6rem 0"></div>
+        <details id="ck-fields-box" style="margin-top:.6rem" open>
+          <summary class="sub" style="cursor:pointer;margin-bottom:.35rem">Field count summary <span style="text-transform:none;font-weight:400" id="ck-fields-sub"></span></summary>
+          <div class="filters">
+            <select id="ck-fshow" aria-label="Fields to show" onchange="renderCkFields()">
+              <option value="">All fields</option><option value="failed">Fields with failed checks</option>
+              <option value="empty">Fields with no filled value</option><option value="unchecked">Fields without any check</option>
+            </select>
+            <input type="search" id="ck-fsearch" aria-label="Search fields" placeholder="Search table or field…" oninput="renderCkFields()" />
+          </div>
+          <div class="tbl-wrap" style="max-height:45vh">
+            <table><thead><tr><th id="ck-fh-table">Table</th><th>Field</th><th id="ck-fh-from">From field</th><th class="num">Rows</th>
+              <th class="num" title="Values that are not null, not blank and not only zeros">Filled</th><th class="num">Null / blank</th><th class="num">Only zeros</th>
+              <th class="num">Fill %</th><th class="num">Distinct</th><th class="num">Checks</th><th class="num">Failed</th><th class="num">Errors</th><th>SAP rules</th></tr></thead>
+              <tbody id="ck-fields"></tbody></table>
+          </div>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Search -->
   <section class="card hide" id="search-card">
     <div class="card-head"><h3>Search both systems</h3><span class="muted">— is this customer / vendor in A, in B, or both?</span></div>
     <div class="card-body">
@@ -464,6 +561,13 @@
   </section>
 </main>
 <div id="toast"></div>
+<dialog id="ck-dialog" aria-labelledby="ck-dialog-title">
+  <div class="ck-dialog-head"><h3 id="ck-dialog-title"></h3><button class="btn btn-secondary btn-sm" onclick="$('ck-dialog').close()">Close</button></div>
+  <div class="tbl-wrap" style="max-height:62vh"><table><thead><tr><th id="ck-dh-record">Record</th><th>File · line</th><th>Table</th><th>Value</th><th>Detail</th></tr></thead><tbody id="ck-records"></tbody></table></div>
+  <div class="pager"><span class="muted" id="ck-page-info"></span>
+    <button class="btn btn-secondary btn-sm" id="ck-prev" onclick="loadCkRecords(CK.offset - 50)">‹ Prev</button>
+    <button class="btn btn-secondary btn-sm" id="ck-next" onclick="loadCkRecords(CK.offset + 50)">Next ›</button></div>
+</dialog>
 <div id="picker" class="hide"><input type="search" id="picker-q" placeholder="Search by name, meaning or value…" autocomplete="off" aria-label="Search fields" /><div class="count" id="picker-count"></div><div class="list" id="picker-list"></div></div>
 
 <script>
@@ -529,7 +633,8 @@ async function openComparison(id) {
     render();
     loadColumns();
     if (M.summary) { loadRows(); loadGroupRows(); loadFlowRows(); loadReports(); }
-    resumeJob();
+    CK.data = null; CK.job = null; renderChecks(); loadChecks();
+    resumeJob(); resumeChecks();
   } catch (e) { toast(e.message, 'error'); }
 }
 
@@ -1188,7 +1293,7 @@ async function followJob(job, server, resumed = false) {
       if (st.report?.state === 'saving') { followReport(job, forCid); }
       else localStorage.removeItem('matchJob:' + forCid);
       if (!resumed || true) toast('Match finished', 'success');
-      loadRows(); loadGroupRows(); loadFlowRows(); loadReports();
+      loadRows(); loadGroupRows(); loadFlowRows(); loadReports(); loadChecks();
       break;
     }
     await new Promise(r => setTimeout(r, 1000));
@@ -1217,7 +1322,9 @@ function renderResults() {
   const s = M.summary, card = $('res-card');
   card.classList.toggle('hide', !s);
   $('search-card').classList.toggle('hide', !(M.meta && M.meta.sides.a.files.length && M.meta.sides.b.files.length));
+  $('checks-card').classList.toggle('hide', !s);
   if (!s) return;
+  renderCkOutcomes();
   $('res-sub').textContent = `— ${labelB()} records compared with ${labelA()}, group by group`;
   $('rh-a').textContent = `Best match in ${labelA()}`; $('rh-b').textContent = `${labelB()} record`;
   $('dl-report').href = `/match/${cid()}/download`; $('dl-load').href = `/match/${cid()}/download?what=load`;
@@ -1496,6 +1603,205 @@ async function searchBoth() {
   } catch (e) { $('found').innerHTML = ''; toast(e.message, 'error'); }
 }
 
+// ── Run checks on the records to load, as Run checks in Data profiling ──
+const CK = { data: null, job: null, status: '', shown: [], rules: [], domain: null, unpicked: new Set(),
+             outcomes: new Set(['new']), check: null, bucket: '', offset: 0 };
+const CK_STATUS = { failed: 'Failed', passed: 'Passed', not_run: 'Not run', info: 'Count' };
+const CK_RULE_STATUS = { active: 'switched-on rules', inactive: 'switched-off rules only', all: 'all rules' };
+async function loadCkDomains() {
+  try {
+    const body = await (await fetch('/rules/domains?project_id=' + encodeURIComponent(PROJECT_ID))).json();
+    const sel = $('ck-domain');
+    (body.data || []).forEach(d => { if (d.rule_count) sel.appendChild(new Option(`${d.label} (${d.rule_count})`, d.id)); });
+  } catch (_) {}
+  loadCkRuleSheets();
+}
+async function loadCkRuleSheets() {
+  const domain = $('ck-domain').value;
+  CK.domain = domain;
+  $('ck-sheets-list').innerHTML = '<span class="muted">Loading…</span>';
+  try {
+    const body = await (await fetch(`/rules/?project_id=${encodeURIComponent(PROJECT_ID)}${domain ? '&domain=' + encodeURIComponent(domain) : ''}`)).json();
+    if (CK.domain !== domain) return;                    // a later choice is loading
+    CK.rules = body.data || [];
+  } catch (_) { CK.rules = []; }
+  renderCkSheets();
+}
+function ckSheetGroups() {
+  const status = $('ck-rule-status').value, groups = new Map();
+  CK.rules.forEach(r => {
+    const k = (r.sheet_name || '').trim();
+    if (!groups.has(k)) groups.set(k, { total: 0, run: 0 });
+    const g = groups.get(k), on = r.is_active !== false;
+    g.total++;
+    if (status === 'all' || (status === 'active') === on) g.run++;
+  });
+  return [...groups.entries()].sort((a, b) => (a[0] === '') - (b[0] === '') || a[0].localeCompare(b[0]));
+}
+function renderCkSheets() {
+  const groups = ckSheetGroups();
+  $('ck-sheets-list').innerHTML = groups.length ? groups.map(([k, g], i) => `<label><input type="checkbox" ${CK.unpicked.has(k) ? '' : 'checked'}
+      onchange="toggleCkSheet(${i}, this.checked)"> ${k ? esc(k) : '<em>(No sheet)</em>'}<span class="rows">${fmt(g.run)} rule${g.run !== 1 ? 's' : ''}</span></label>`).join('')
+    : '<span class="muted">No saved rules for this domain.</span>';
+  updateCkSheetsLabel();
+}
+function toggleCkSheet(i, on) { const k = ckSheetGroups()[i][0]; on ? CK.unpicked.delete(k) : CK.unpicked.add(k); updateCkSheetsLabel(); }
+function setCkSheets(all) { CK.unpicked = new Set(all ? [] : ckSheetGroups().map(([k]) => k)); renderCkSheets(); }
+function ckPickedSheets() { return ckSheetGroups().map(([k]) => k).filter(k => !CK.unpicked.has(k)); }
+function updateCkSheetsLabel() {
+  const all = ckSheetGroups().map(([k]) => k), picked = ckPickedSheets(), name = k => k || '(No sheet)';
+  const label = $('ck-sheets-label');
+  label.textContent = picked.length === all.length ? 'All rule sheets' : !picked.length ? 'No rule sheet selected'
+    : picked.length <= 2 ? picked.map(name).join(', ') : `${picked.length} of ${all.length} rule sheets`;
+}
+document.addEventListener('click', e => { const box = $('ck-sheets'); if (box && box.open && !box.contains(e.target)) box.open = false; });
+
+// the extra filter: which records are checked, by their outcome (New by default)
+function renderCkOutcomes() {
+  const s = M.summary; if (!s) return;
+  const L = s.labels || {};
+  $('ck-outcomes').innerHTML = ORDER.filter(k => L[k]).map(k => `<label class="chip" title="${esc(L[k].action || '')}"><input type="checkbox" ${CK.outcomes.has(k) ? 'checked' : ''}
+      onchange="toggleCkOutcome('${k}', this.checked)" /> ${esc(L[k].label)} <span class="muted">${fmt(s.counts[k] || 0)}</span></label>`).join('')
+    + `<span class="muted" style="font-size:.76rem">— ${fmt(ckChosen())} ${esc(labelB())} records will be checked under the ${esc(labelA())} field names of the field map</span>`;
+  renderCkRunState();
+}
+function ckChosen() { return [...CK.outcomes].reduce((n, k) => n + (M.summary?.counts[k] || 0), 0); }
+function toggleCkOutcome(k, on) { on ? CK.outcomes.add(k) : CK.outcomes.delete(k); renderCkOutcomes(); }
+function renderCkRunState() {
+  const btn = $('ck-run-btn');
+  btn.disabled = !!CK.job || !CK.outcomes.size || !!M.job;
+  btn.textContent = CK.job ? 'Running…' : 'Run checks';
+  if (!CK.job) $('ck-status').textContent = !CK.outcomes.size ? 'Tick the records to check.' : M.job ? 'The match is running.' : '';
+}
+
+async function loadChecks() {
+  const forCid = cid(); if (!forCid) return;
+  try { const body = await api(`/match/${forCid}/checks`); if (cid() === forCid) { CK.data = body.data; renderChecks(); } }
+  catch (_) {}
+}
+async function runChecks() {
+  const material = $('ck-material').checked, rules = $('ck-rules').checked;
+  if (!material && !rules) { toast('Select material pre-checks, SAP rules or both.', 'error'); return; }
+  const allSheets = ckSheetGroups().map(([k]) => k), sheets = ckPickedSheets();
+  if (rules && !material && allSheets.length && !sheets.length) { toast('Select at least one rule sheet.', 'error'); return; }
+  try {
+    const body = await api(`/match/${cid()}/checks`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      material, sap_rules: rules, domain: $('ck-domain').value, rule_status: $('ck-rule-status').value, project_id: PROJECT_ID,
+      rule_sheets: rules && sheets.length < allSheets.length ? sheets : null, outcomes: ORDER.filter(k => CK.outcomes.has(k)) }) });
+    localStorage.setItem('matchChecksJob:' + cid(), JSON.stringify({ job: body.data.job, server: M.server }));
+    followChecks(body.data.job, M.server);
+  } catch (e) { toast(e.message, 'error'); }
+}
+function resumeChecks() {
+  const saved = JSON.parse(localStorage.getItem('matchChecksJob:' + cid()) || 'null');
+  if (saved) followChecks(saved.job, saved.server);
+}
+async function followChecks(job, server) {
+  const forCid = cid();
+  CK.job = job; renderCkRunState();
+  $('ck-progress').classList.remove('hide');
+  while (cid() === forCid) {
+    let body;
+    try { body = await api('/match/jobs/' + job); } catch (_) { await new Promise(r => setTimeout(r, 2000)); continue; }
+    const st = body.data, p = body.progress;
+    if (!st) { if (server && body.server !== server) toast('The server restarted while the checks were running. Please run them again.', 'error'); break; }
+    if (p) { $('ck-progress-fill').style.width = Math.round(100 * p.done) + '%'; $('ck-progress-msg').textContent = p.message; $('ck-progress-pct').textContent = Math.round(100 * p.done) + '%'; }
+    if (st.state === 'failed') { toast(st.error, 'error'); break; }
+    if (st.state === 'done') { CK.data = st.checks; CK.status = st.checks.summary.failed ? 'failed' : ''; toast('Checks finished', 'success'); break; }
+    await new Promise(r => setTimeout(r, 800));
+  }
+  localStorage.removeItem('matchChecksJob:' + forCid);
+  if (cid() === forCid) { CK.job = null; $('ck-progress').classList.add('hide'); renderCkRunState(); renderChecks(); }
+}
+
+function renderChecks() {
+  const d = CK.data;
+  $('ck-results').classList.toggle('hide', !d);
+  $('ck-download').classList.toggle('hide', !d);
+  if (cid()) $('ck-download').href = `/match/${cid()}/checks/download`;
+  if (!d) { $('ck-notes').innerHTML = ''; $('ck-sub').textContent = '— material pre-checks and SAP rules on the records to load, as Run checks in Data profiling'; return; }
+  const picked = d.outcomes.filter(o => d.options.outcomes.includes(o.id)).map(o => o.label).join(', ');
+  $('ck-sub').textContent = `— last run ${new Date(d.at * 1000).toLocaleString()}: ${fmt(d.checked)} ${labelB()} records (${picked})`;
+  const tables = Object.entries(d.tables).map(([t, cols]) => `<b>${esc(t)}</b>: ${cols.map(esc).join(', ')}`).join('; ');
+  const lines = [];
+  if (d.stale) lines.push(['warn', 'The match ran again since these checks: run the checks again to check the current records.']);
+  lines.push(['', `Checked under the ${esc(labelA())} field names of the field map — ${tables || 'no field mapped'}${d.own ? `; ${fmt(d.own)} other ${esc(labelB())} column${d.own === 1 ? '' : 's'} under ${d.own === 1 ? 'its' : 'their'} own name${d.own === 1 ? '' : 's'}` : ''}.`]);
+  d.notes.forEach(n => lines.push(['', esc(n)]));
+  Object.entries(d.missing_fields || {}).forEach(([t, fs]) => lines.push(['warn', `Rules on <b>${esc(t)}</b> need fields ${esc(labelB())} has no mapped value for: <b>${fs.map(esc).join(', ')}</b>. Map them in the field map to run these rules.`]));
+  const absent = Object.entries(d.absent_tables || {});
+  if (absent.length) lines.push(['', `${fmt(absent.reduce((n, [, c]) => n + c, 0))} rules are on tables these records do not fill: ${absent.slice(0, 12).map(([t, n]) => `${esc(t)} (${n})`).join(', ')}${absent.length > 12 ? ' …' : '.'}`]);
+  $('ck-notes').innerHTML = lines.map(([k, t]) => `<div class="ck-note ${k}">${t}</div>`).join('');
+  $('ck-th-table').textContent = `${labelA()} table`; $('ck-fh-table').textContent = `${labelA()} table`; $('ck-fh-from').textContent = `${labelB()} field`;
+  $('ck-dh-record').textContent = `${labelB()} record`;
+  renderCkResults(); renderCkFields();
+}
+function renderCkResults() {
+  const d = CK.data; if (!d) return;
+  const source = $('ck-source').value, q = $('ck-search').value.trim().toLowerCase();
+  const pool = d.results.filter(r => (!source || r.source === source) &&
+    (!q || [r.id, r.name, r.field, r.sheet, r.group, r.condition, r.reason].some(v => String(v || '').toLowerCase().includes(q))));
+  const chips = [['', 'All', pool.length], ...Object.entries(CK_STATUS).map(([k, l]) => [k, l, pool.filter(r => r.status === k).length])];
+  $('ck-chips').innerHTML = chips.map(([k, l, n]) => `<button class="ck-chip ${CK.status === k ? 'on' : ''}" aria-pressed="${CK.status === k}" onclick="CK.status='${k}';renderCkResults()">${l}<b>${fmt(n)}</b></button>`).join(' ');
+  CK.shown = pool.filter(r => !CK.status || r.status === CK.status);
+  $('ck-body').innerHTML = CK.shown.map((r, i) => {
+    const ran = r.status !== 'not_run';
+    const errors = !ran || r.kind === 'count' ? '—' : r.error_count ? `<button class="ck-link" onclick="openCkRecords(${i})" title="Show these records">${fmt(r.error_count)}</button>` : '0';
+    return `<tr><td><span class="ckst ${r.status}">${CK_STATUS[r.status]}</span></td>
+      <td style="font-family:Consolas,monospace">${esc(r.id)}</td><td class="col-name">${esc(r.field)}</td>
+      <td>${esc(r.name)}${r.condition ? `<div class="ck-cond">${esc(r.condition.length > 160 ? r.condition.slice(0, 160) + '…' : r.condition)}</div>` : ''}${r.reason ? `<div class="muted">${esc(r.reason)}</div>` : ''}</td>
+      <td style="white-space:nowrap"><a href="${esc(r.rule_ref)}" target="_blank" rel="noopener">${r.source === 'rule' ? 'Open rule' : 'Field rules'} ↗</a></td>
+      <td>${r.kind === 'count' ? '—' : esc(r.severity)}</td><td>${esc(r.sheet) || '—'}</td>
+      <td class="num">${ran ? fmt(r.total) : '—'}</td><td class="num">${ran ? fmt(r.unique) : '—'}</td><td class="num">${errors}</td>
+      <td>${ran ? ckBreakdown(r, i) : '—'}</td></tr>`;
+  }).join('');
+  $('ck-empty').textContent = CK.shown.length ? '' : d.results.length ? 'No checks match the current filters.' : 'No checks were run.';
+}
+function ckBreakdown(r, i) {
+  const types = o => Object.entries(o).map(([t, n]) => `${esc(t)}: ${fmt(n)}`).join(', ');
+  if (r.kind === 'count') {
+    return `<details><summary>${fmt(r.breakdown.length)} value${r.breakdown.length !== 1 ? 's' : ''} · ${fmt(r.blank_count)} blank</summary>
+      <table><tbody>${r.breakdown.map((b, j) => `<tr><td>${esc(b.value)}</td><td class="num">${b.linked ? `<button class="ck-link" onclick="openCkRecords(${i}, ${j})">${fmt(b.count)}</button>` : fmt(b.count)}</td><td>${types(b.by_type)}</td></tr>`).join('')}</tbody></table></details>`;
+  }
+  const failing = (r.by_type || []).filter(t => t.errors && t.type !== '(type unknown)');
+  return failing.length ? failing.map(t => `${esc(t.type)}: <b>${fmt(t.errors)}</b> of ${fmt(t.total)}`).join('<br/>') : '—';
+}
+function renderCkFields() {
+  const fields = CK.data?.fields || [];
+  $('ck-fields-sub').textContent = fields.length ? `— ${fmt(fields.length)} fields; filled values leave out nulls, blanks and values that are only zeros` : '';
+  const show = $('ck-fshow').value, q = $('ck-fsearch').value.trim().toLowerCase();
+  const shown = fields.filter(f => (!q || `${f.sheet} ${f.field} ${f.from}`.toLowerCase().includes(q)) &&
+    (!show || (show === 'failed' && f.failed) || (show === 'empty' && !f.filled) || (show === 'unchecked' && !f.checks)));
+  const pct = f => f.rows ? (100 * f.filled / f.rows).toFixed(f.filled === f.rows || !f.filled ? 0 : 1) + '%' : '—';
+  $('ck-fields').innerHTML = shown.map(f => `<tr><td>${esc(f.sheet)}</td><td class="col-name">${esc(f.field)}</td><td class="muted">${esc(f.from)}</td>
+      <td class="num">${fmt(f.rows)}</td><td class="num" ${f.filled ? '' : 'style="color:var(--danger);font-weight:700"'}>${fmt(f.filled)}</td><td class="num">${fmt(f.blank)}</td>
+      <td class="num">${fmt(f.zero)}</td><td class="num">${pct(f)}</td><td class="num">${fmt(f.distinct)}</td><td class="num">${fmt(f.checks || 0)}</td>
+      <td class="num">${f.failed ? `<b>${fmt(f.failed)}</b>` : '0'}</td><td class="num">${fmt(f.errors || 0)}</td>
+      <td style="white-space:nowrap"><a href="${esc(f.rule_ref)}" target="_blank" rel="noopener">Field rules ↗</a></td></tr>`).join('')
+    || `<tr><td colspan="13" class="muted">${fields.length ? 'No fields match the current filters.' : 'No fields.'}</td></tr>`;
+}
+function openCkRecords(i, j) {
+  CK.check = CK.shown[i];
+  CK.bucket = j === undefined ? '' : CK.check.breakdown[j].value;
+  $('ck-dialog-title').textContent = `${CK.check.name}${CK.bucket ? ': ' + CK.bucket : ''}`;
+  $('ck-records').innerHTML = '';
+  $('ck-dialog').showModal();
+  loadCkRecords(0);
+}
+async function loadCkRecords(offset) {
+  try {
+    const q = new URLSearchParams({ check: CK.check.key, bucket: CK.bucket, offset: Math.max(0, offset), limit: 50 });
+    const d = (await api(`/match/${cid()}/checks/records?${q}`)).data;
+    CK.offset = d.offset;
+    const count = CK.bucket ? CK.check.breakdown.find(b => b.value === CK.bucket).count : CK.check.error_count;
+    $('ck-records').innerHTML = d.rows.map(x => `<tr><td style="font-family:Consolas,monospace">${esc(x.record)}</td><td class="muted">${esc(x.source)} · line ${x.line}</td>
+      <td>${esc(x.table)}</td><td style="font-family:Consolas,monospace">${esc(x.value) || '<span class="muted">(blank)</span>'}</td><td>${esc(x.detail || CK.check.detail) || '—'}</td></tr>`).join('')
+      || '<tr><td colspan="5" class="muted">No rows.</td></tr>';
+    const end = Math.min(d.total, d.offset + d.limit);
+    $('ck-page-info').textContent = `${d.total ? `${fmt(d.offset + 1)}–${fmt(end)} of ${fmt(d.total)}` : ''}${d.total < count ? ` (first ${fmt(d.total)} of ${fmt(count)} kept)` : ''}`;
+    $('ck-prev').disabled = d.offset <= 0; $('ck-next').disabled = end >= d.total;
+  } catch (e) { toast('Could not load records: ' + e.message, 'error'); }
+}
+
 // ── Page ─────────────────────────────────────────────────────
 function render() {
   const has = !!M.meta;
@@ -1559,6 +1865,7 @@ async function wordsChanged() { if (!cid()) return; try { M.summary = (await api
     $('project-chip').textContent = 'Project: ' + (p?.name || '—');
   } catch (_) {}
   render();
+  loadCkDomains();
   try { await loadList(); } catch (e) { toast(e.message, 'error'); }
 })();
 </script>
