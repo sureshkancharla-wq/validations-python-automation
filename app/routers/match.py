@@ -325,7 +325,7 @@ def _checks_job(job: str, cid: str, options: dict[str, Any]) -> None:
 
 @router.post("/{cid}/checks")
 async def start_checks(cid: str, payload: dict | None = Body(None)) -> JSONResponse:
-    """{"material": true, "sap_rules": true, "domain": "", "rule_status": "active|inactive|all",
+    """{"material": true, "sap_rules": true, "duplicates": true, "domain": "", "rule_status": "active|inactive|all",
     "rule_sheets": [...] or null for all, "outcomes": ["new", ...], "project_id": ""} — runs as a server job."""
     _meta(cid)
     p = payload or {}
@@ -333,11 +333,12 @@ async def start_checks(cid: str, payload: dict | None = Body(None)) -> JSONRespo
     if sheets is not None and not (isinstance(sheets, list) and all(isinstance(s, str) for s in sheets)):
         raise HTTPException(400, "rule_sheets must be a list of sheet names.")
     options = {"material": bool(p.get("material", True)), "sap_rules": bool(p.get("sap_rules", True)),
+               "duplicates": bool(p.get("duplicates", True)),
                "domain": str(p.get("domain") or ""), "rule_status": str(p.get("rule_status") or "active"),
                "rule_sheets": sheets, "outcomes": [str(o) for o in p.get("outcomes") or match_checks.DEFAULT_OUTCOMES],
                "project_id": str(p.get("project_id") or "")}
-    if not options["material"] and not options["sap_rules"]:
-        raise HTTPException(400, "Select material pre-checks, SAP rules or both.")
+    if not options["material"] and not options["sap_rules"] and not options["duplicates"]:
+        raise HTTPException(400, "Select material pre-checks, SAP rules or duplicates.")
     with _jobs_lock:
         running = next((k for k, v in _jobs.items() if v.get("checks_cid") == cid and v["state"] == "running"), None)
     if running:

@@ -489,6 +489,7 @@
       <div class="ck-run">
         <label><input type="checkbox" id="ck-material" checked /> Material Master pre-checks</label>
         <label><input type="checkbox" id="ck-rules" checked /> SAP rules</label>
+        <label title="Records that share their id, the values of a group (Name, Address …) or of a step of several groups (Name + Address)"><input type="checkbox" id="ck-duplicates" checked /> Duplicates</label>
         <select id="ck-domain" aria-label="SAP rules domain" onchange="loadCkRuleSheets()"><option value="">All domains</option></select>
         <select id="ck-rule-status" aria-label="Which SAP rules to run" onchange="renderCkSheets()" title="Rules switched off (struck through) in SAP Rules are normally not run">
           <option value="active">Switched-on rules</option>
@@ -515,7 +516,7 @@
         <div class="chips" id="ck-chips" style="margin-bottom:.5rem"></div>
         <div class="filters">
           <select id="ck-source" aria-label="Check source" onchange="renderCkResults()">
-            <option value="">Pre-checks and rules</option><option value="precheck">Material pre-checks</option><option value="rule">SAP rules</option>
+            <option value="">All checks</option><option value="precheck">Material pre-checks</option><option value="rule">SAP rules</option><option value="duplicate">Duplicates</option>
           </select>
           <input type="search" id="ck-search" aria-label="Search checks" placeholder="Search field, check, table or condition…" oninput="renderCkResults()" style="width:20rem" />
         </div>
@@ -527,6 +528,17 @@
           </table>
         </div>
         <div class="muted" id="ck-empty" style="padding:.6rem 0"></div>
+        <details id="ck-dups-box" style="margin-top:.6rem" open>
+          <summary class="sub" style="cursor:pointer;margin-bottom:.35rem">Duplicate groups <span style="text-transform:none;font-weight:400" id="ck-dups-sub"></span></summary>
+          <div class="filters">
+            <select id="ck-dshow" aria-label="Duplicate check" onchange="renderCkDups()"></select>
+            <input type="search" id="ck-dsearch" aria-label="Search duplicates" placeholder="Search value or record…" oninput="renderCkDups()" />
+          </div>
+          <div class="tbl-wrap" style="max-height:45vh">
+            <table><thead><tr><th>Duplicate</th><th>Shared value</th><th class="num">Records</th><th id="ck-dh-recs">Records</th></tr></thead>
+              <tbody id="ck-dups"></tbody></table>
+          </div>
+        </details>
         <details id="ck-fields-box" style="margin-top:.6rem" open>
           <summary class="sub" style="cursor:pointer;margin-bottom:.35rem">Field count summary <span style="text-transform:none;font-weight:400" id="ck-fields-sub"></span></summary>
           <div class="filters">
@@ -1680,13 +1692,13 @@ async function loadChecks() {
   catch (_) {}
 }
 async function runChecks() {
-  const material = $('ck-material').checked, rules = $('ck-rules').checked;
-  if (!material && !rules) { toast('Select material pre-checks, SAP rules or both.', 'error'); return; }
+  const material = $('ck-material').checked, rules = $('ck-rules').checked, duplicates = $('ck-duplicates').checked;
+  if (!material && !rules && !duplicates) { toast('Select material pre-checks, SAP rules or duplicates.', 'error'); return; }
   const allSheets = ckSheetGroups().map(([k]) => k), sheets = ckPickedSheets();
-  if (rules && !material && allSheets.length && !sheets.length) { toast('Select at least one rule sheet.', 'error'); return; }
+  if (rules && !material && !duplicates && allSheets.length && !sheets.length) { toast('Select at least one rule sheet.', 'error'); return; }
   try {
     const body = await api(`/match/${cid()}/checks`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-      material, sap_rules: rules, domain: $('ck-domain').value, rule_status: $('ck-rule-status').value, project_id: PROJECT_ID,
+      material, sap_rules: rules, duplicates, domain: $('ck-domain').value, rule_status: $('ck-rule-status').value, project_id: PROJECT_ID,
       rule_sheets: rules && sheets.length < allSheets.length ? sheets : null, outcomes: ORDER.filter(k => CK.outcomes.has(k)) }) });
     localStorage.setItem('matchChecksJob:' + cid(), JSON.stringify({ job: body.data.job, server: M.server }));
     followChecks(body.data.job, M.server);
@@ -1733,7 +1745,21 @@ function renderChecks() {
   $('ck-notes').innerHTML = lines.map(([k, t]) => `<div class="ck-note ${k}">${t}</div>`).join('');
   $('ck-th-table').textContent = `${labelA()} table`; $('ck-fh-table').textContent = `${labelA()} table`; $('ck-fh-from').textContent = `${labelB()} field`;
   $('ck-dh-record').textContent = `${labelB()} record`;
-  renderCkResults(); renderCkFields();
+  $('ck-dh-recs').textContent = `${labelB()} records`;
+  const checks = [...new Set((d.dup_groups || []).map(g => g.check))];
+  $('ck-dshow').innerHTML = '<option value="">All duplicate checks</option>' + checks.map(c => `<option>${esc(c)}</option>`).join('');
+  renderCkResults(); renderCkFields(); renderCkDups();
+}
+function renderCkDups() {
+  const d = CK.data, groups = d?.dup_groups || [];
+  $('ck-dups-box').classList.toggle('hide', !d?.options.duplicates);
+  const recs = groups.reduce((n, g) => n + g.count, 0);
+  $('ck-dups-sub').textContent = groups.length ? `— ${fmt(groups.length)} groups, ${fmt(recs)} records; compared as in the match (case, punctuation, LIMITED = LTD do not matter), largest first` : '— no duplicates among the checked records';
+  const show = $('ck-dshow').value, q = $('ck-dsearch').value.trim().toLowerCase();
+  const shown = groups.filter(g => (!show || g.check === show) && (!q || `${g.value} ${g.records.join(' ')}`.toLowerCase().includes(q)));
+  $('ck-dups').innerHTML = shown.slice(0, 1000).map(g => `<tr><td>${esc(g.check)}</td><td>${esc(g.value)}</td><td class="num"><b>${fmt(g.count)}</b></td>
+      <td><span title="${esc(g.where.join('\n'))}" style="font-family:Consolas,monospace">${g.records.map(esc).join(', ')}</span>${g.count > g.records.length ? ` <span class="muted">… +${fmt(g.count - g.records.length)}</span>` : ''}</td></tr>`).join('')
+    || `<tr><td colspan="4" class="muted">${groups.length ? 'No duplicates match the current filters.' : 'No duplicates.'}</td></tr>`;
 }
 function renderCkResults() {
   const d = CK.data; if (!d) return;
@@ -1749,7 +1775,7 @@ function renderCkResults() {
     return `<tr><td><span class="ckst ${r.status}">${CK_STATUS[r.status]}</span></td>
       <td style="font-family:Consolas,monospace">${esc(r.id)}</td><td class="col-name">${esc(r.field)}</td>
       <td>${esc(r.name)}${r.condition ? `<div class="ck-cond">${esc(r.condition.length > 160 ? r.condition.slice(0, 160) + '…' : r.condition)}</div>` : ''}${r.reason ? `<div class="muted">${esc(r.reason)}</div>` : ''}</td>
-      <td style="white-space:nowrap"><a href="${esc(r.rule_ref)}" target="_blank" rel="noopener">${r.source === 'rule' ? 'Open rule' : 'Field rules'} ↗</a></td>
+      <td style="white-space:nowrap">${r.rule_ref ? `<a href="${esc(r.rule_ref)}" target="_blank" rel="noopener">${r.source === 'rule' ? 'Open rule' : 'Field rules'} ↗</a>` : '<span class="muted">—</span>'}</td>
       <td>${r.kind === 'count' ? '—' : esc(r.severity)}</td><td>${esc(r.sheet) || '—'}</td>
       <td class="num">${ran ? fmt(r.total) : '—'}</td><td class="num">${ran ? fmt(r.unique) : '—'}</td><td class="num">${errors}</td>
       <td>${ran ? ckBreakdown(r, i) : '—'}</td></tr>`;
