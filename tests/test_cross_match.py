@@ -8,11 +8,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 import pandas as pd
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services import cross_match as cm
+from app.services import match_checks
+
+NO_RULES = ("p1", [])        # the checks on new records never read the real rules database in tests
 
 KNA1 = """Customer list
 ------------------------------------------------------------
@@ -171,6 +175,12 @@ class MatchTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.patch = mock.patch.object(cm, "MATCH_DIR", Path(self.tmp.name))
         self.patch.start()
+        self.rules = mock.patch.object(match_checks, "_rules", return_value=NO_RULES)
+        self.rules.start()
+        self.addCleanup(self.rules.stop)
+        refs = mock.patch.object(match_checks, "_references", return_value={})
+        refs.start()
+        self.addCleanup(refs.stop)
         self.meta = cm.create("Customers", "ECC", "IFS")
         cid = self.cid = self.meta["id"]
         cm.add_files(cid, "a", [("KNA1.txt", KNA1.encode()), ("ADRC.txt", ADRC.encode())])
@@ -192,6 +202,43 @@ class MatchTests(unittest.TestCase):
         a = cm.dataset(self.cid, cm.get(self.cid), "a")
         self.assertEqual(len(a), 4)
         self.assertEqual(a["ADRC.STREET"].iloc[2], "Hauptstrasse 5")
+
+    def test_join_check(self):
+        meta = cm.get(self.cid)
+        out = cm.join_check(self.cid, meta, "a", 0, fields=["KUNNR", "ADRNR", "ADRC.STREET"])
+        st = out["stats"]
+        self.assertEqual((st["found"], st["several"], st["not_found"], st["no_key"]), (4, 0, 0, 0))
+        self.assertEqual((out["level"], st["linked_pct"], st["rows_after"]), ("ok", 100.0, 4))
+        self.assertEqual(out["rows"][2]["values"], ["0000000003", "0005000003", "Hauptstrasse 5"])
+        self.assertIn("ADRC.CITY1", out["table_cols"])
+        # joined on the wrong column: nothing links, and the column that does is suggested
+        meta["sides"]["a"]["joins"][0]["left"] = "KUNNR"
+        out = cm.join_check(self.cid, meta, "a", 0)
+        self.assertEqual((out["level"], out["stats"]["not_found"]), ("bad", 4))
+        self.assertIn("No row links", out["notes"][0])
+        self.assertEqual((out["better"]["left"], out["better"]["found"]), ("ADRNR", 4))
+        self.assertEqual(out["fields"][:2], ["KUNNR", "ADRC.ADDRNUMBER"])
+        # one customer with two addresses: one row becomes two
+        cm.add_files(self.cid, "a", [("ADRC2.txt", (ADRC + "0005000001\tStation Road 3\t560002\tBangalore\n"
+                                                   "0009999999\tNowhere 1\t1\tX\n").encode())])
+        meta = cm.get(self.cid)
+        adrc2 = meta["sides"]["a"]["files"][2]["tables"][0]["id"]
+        meta["sides"]["a"]["joins"] = [{"table": adrc2, "left": "ADRNR", "right": "ADDRNUMBER"}]
+        cm.save_meta(meta)
+        prefix = cm._tables(meta["sides"]["a"])[adrc2]["prefix"]
+        out = cm.join_check(self.cid, meta, "a", 0, show="several")
+        st = out["stats"]
+        self.assertEqual((st["found"], st["several"], st["rows_after"], st["table_unused"]), (3, 1, 5, 1))
+        self.assertEqual(out["level"], "ok")
+        self.assertEqual(out["total"], 1)
+        self.assertEqual([r["line"] for r in out["rows"]], [2, 2])
+        street = out["fields"].index(f"{prefix}.STREET")
+        self.assertEqual({r["values"][street] for r in out["rows"]}, {"MG Road 12", "Station Road 3"})
+        # the page asks for it through the API
+        r = TestClient(app).post(f"/match/{self.cid}/join-check/a", json={"k": 0, "show": "not_found"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.json()["data"]["total"], r.json()["data"]["all_rows"]), (0, 5))
+        self.assertEqual(TestClient(app).post(f"/match/{self.cid}/join-check/a", json={"k": 3}).status_code, 400)
 
     def test_statuses(self):
         summary = cm.run(self.cid, lambda done, message: None)
@@ -275,6 +322,92 @@ class MatchTests(unittest.TestCase):
         first = [c.value for c in ws[3]]
         self.assertEqual(first[1], "Same address in ECC")
         self.assertEqual(first[2], "ADDRESS1 + CITY + ZIP_CODE")
+
+    def test_run_checks_on_new_records(self):
+        import openpyxl
+        from app.services import match_checks_excel, match_excel
+        rule = lambda rid, table, field, kind: {"rule_id": rid, "rule_name": f"{field} check", "table_name": table,
+                                                "field_name": field, "rule_type": kind, "condition": "",
+                                                "severity": "high", "error_number": rid.upper(), "domain": "Customer"}
+        rules = [rule("c1", "KNA1", "STCEG", "mandatory"), rule("c2", "ADRC", "POST_CODE1", "mandatory"),
+                 rule("m1", "MARA", "MATNR", "mandatory")]
+        asked = []
+        def pick(project_id, domain, sheets, status, notes):
+            asked.append((domain, sheets, status))
+            notes.append("picked")
+            return "p1", rules
+        cm.run(self.cid, lambda done, message: None)
+        meta, res = cm.get(self.cid), cm.result(self.cid)
+        b = cm.dataset(self.cid, meta, "b")
+        frames, used = match_checks.new_record_tables(meta, b, np.array([4]), ["C5"])
+        self.assertEqual(set(frames), {"KNA1", "ADRC"})                  # fields of A's tables, under A's names
+        self.assertEqual(list(frames["KNA1"].columns[:1]), ["IFS record"])
+        self.assertEqual(frames["ADRC"]["POST_CODE1"].tolist(), ["10001"])
+        self.assertIn({"table": "ADRC", "field": "STREET", "from": "ADDRESS1"}, used)
+        ids = dict(zip(res["b_row"], cm._id_text(b, ["CUSTOMER_ID"], res["b_row"].to_numpy())))
+        new = sorted(ids[r] for r in res.loc[res["final"] == "new", "b_row"])
+        exists = sorted(ids[r] for r in res.loc[res["final"] == "exists", "b_row"])
+        with mock.patch.object(match_checks, "_rules", side_effect=pick):
+            out = match_checks.run_checks(self.cid, material=True, domain="customer_master", rule_status="all",
+                                          rule_sheets=["KNA1"])
+        self.assertEqual(asked, [("customer_master", ["KNA1"], "all")])
+        self.assertEqual((out["checked"], out["options"]["outcomes"]), (len(new), ["new"]))
+        self.assertEqual({o["id"]: o["count"] for o in out["outcomes"]}["new"], len(new))
+        self.assertEqual({r["id"]: r["status"] for r in out["results"]}, {"C1": "failed", "C2": "passed", "M1": "not_run"})
+        self.assertEqual([r["id"] for r in out["results"]], ["C1", "C2", "M1"])      # failed first
+        self.assertIn("rule=c1", out["results"][0]["rule_ref"])
+        self.assertIn("picked", out["notes"])
+        self.assertTrue(any("Material pre-checks skipped" in n for n in out["notes"]))
+        self.assertEqual((out["missing_fields"], out["absent_tables"]), ({}, {"MARA": 1}))
+        stceg = next(f for f in out["fields"] if f["field"] == "STCEG")
+        self.assertEqual((stceg["sheet"], stceg["from"], stceg["filled"], stceg["failed"]), ("KNA1", "VAT_NO", 0, 1))
+        page = match_checks.records_page(self.cid, "rule:c1")
+        self.assertEqual(sorted(r["record"] for r in page["rows"]), new)              # no new record has a VAT number
+        self.assertTrue(all(r["source"] == "IFS_customers.csv" and r["table"] == "KNA1" for r in page["rows"]))
+        self.assertFalse(match_checks.last(self.cid)["stale"])
+        # the extra filter: other records too
+        with mock.patch.object(match_checks, "_rules", side_effect=pick):
+            both = match_checks.run_checks(self.cid, material=False, outcomes=["new", "exists", "nonsense"])
+        self.assertEqual((both["checked"], both["options"]["outcomes"]), (len(new) + len(exists), ["new", "exists"]))
+        failing = {r["record"] for r in match_checks.records_page(self.cid, "rule:c1", limit=500)["rows"]}
+        vat = dict(zip(range(len(b)), cm._as_text(b["VAT_NO"])))
+        self.assertEqual(failing, set(new) | {ids[r] for r in res.loc[res["final"] == "exists", "b_row"] if not vat[r].strip()})
+        with self.assertRaises(ValueError):
+            match_checks.run_checks(self.cid, outcomes=["nonsense"])
+        with self.assertRaises(ValueError):
+            match_checks.run_checks(self.cid, material=False, sap_rules=False)
+        # its own Excel report; the match report has no checks
+        with mock.patch.object(match_checks, "_rules", side_effect=pick):
+            match_checks.run_checks(self.cid)
+        book = openpyxl.load_workbook(io.BytesIO(match_checks_excel.build(self.cid)))
+        self.assertEqual(book.sheetnames, ["Summary", "Checks", "Failing records", "Field summary"])
+        ws = book["Checks"]
+        self.assertEqual([c.value for c in ws[5]][:6], ["Failed", "C1", "SAP rule", "Customer", "KNA1", "STCEG"])
+        self.assertEqual(ws.cell(5, 11).hyperlink.location, "'Failing records'!A5")
+        self.assertIn("not in this file", ws.cell(7, 13).value)
+        self.assertEqual(sorted(book["Failing records"].cell(r, 5).value for r in range(5, 5 + len(new))), new)
+        summary = " ".join(str(c.value) for r in book["Summary"].iter_rows() for c in r if c.value)
+        self.assertIn("KNA1: ", summary)
+        self.assertIn("MARA (1)", summary)
+        self.assertNotIn("Checks", " ".join(openpyxl.load_workbook(io.BytesIO(match_excel.build(self.cid))).sheetnames))
+        # the match runs again: the checks are of older results
+        cm.run(self.cid, lambda done, message: None)
+        self.assertTrue(match_checks.last(self.cid)["stale"])
+        # through the API, as the page does
+        c = TestClient(app)
+        with mock.patch.object(match_checks, "_rules", side_effect=pick):
+            job = c.post(f"/match/{self.cid}/checks", json={"material": False, "outcomes": ["new"]}).json()["data"]["job"]
+            for _ in range(100):
+                st = c.get(f"/match/jobs/{job}").json()["data"]
+                if st["state"] != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual((st["state"], st["checks"]["checked"]), ("done", len(new)))
+        self.assertFalse(c.get(f"/match/{self.cid}/checks").json()["data"]["stale"])
+        rows = c.get(f"/match/{self.cid}/checks/records", params={"check": "rule:c1"}).json()["data"]
+        self.assertEqual(rows["total"], len(new))
+        self.assertEqual(c.get(f"/match/{self.cid}/checks/download").status_code, 200)
+        self.assertEqual(c.post(f"/match/{self.cid}/checks", json={"material": False, "sap_rules": False}).status_code, 400)
 
     def test_default_combinations(self):
         rules = cm.rules_of(cm.get(self.cid))                            # strongest first; the country is a condition
@@ -496,6 +629,12 @@ class ApiTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.patch = mock.patch.object(cm, "MATCH_DIR", Path(self.tmp.name))
         self.patch.start()
+        self.rules = mock.patch.object(match_checks, "_rules", return_value=NO_RULES)
+        self.rules.start()
+        self.addCleanup(self.rules.stop)
+        refs = mock.patch.object(match_checks, "_references", return_value={})
+        refs.start()
+        self.addCleanup(refs.stop)
         self.saved = []
         self.save = mock.patch("app.services.match_reports.save", side_effect=self._save)
         self.save.start()

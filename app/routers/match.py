@@ -13,7 +13,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
 from app.config import MAX_UPLOAD_BYTES
-from app.services import cross_match, field_meanings, match_excel, match_reports, progress, word_maps
+from app.services import (
+    cross_match, field_meanings, match_checks, match_checks_excel, match_excel, match_reports, progress, word_maps,
+)
 from app.services.normalize import to_xlsx
 
 logger = logging.getLogger(__name__)
@@ -203,6 +205,28 @@ async def columns(cid: str) -> JSONResponse:
         raise HTTPException(400, str(exc)) from None
 
 
+def _join_check(cid: str, side: str, payload: dict[str, Any]) -> dict[str, Any]:
+    meta = cross_match.get(cid)
+    out = cross_match.join_check(
+        cid, meta, side, int(payload.get("k") or 0),
+        fields=[str(f) for f in payload.get("fields") or []][:30] or None,
+        show=str(payload.get("show") or "all"),
+        offset=max(0, int(payload.get("offset") or 0)), limit=min(200, max(1, int(payload.get("limit") or 50))))
+    out["all_rows"] = len(cross_match.dataset(cid, meta, side))       # rows of the side after all its joins
+    return out
+
+
+@router.post("/{cid}/join-check/{side}")
+async def join_check(cid: str, side: str, payload: dict | None = Body(None)) -> JSONResponse:
+    """Is join k of a side right? Main rows found once, several times or not at all, and the joined rows with the
+    chosen fields: {"k": 0, "fields": [...], "show": "all|found|several|not_found|no_key", "offset": 0, "limit": 50}."""
+    _meta(cid)
+    try:
+        return _ok(await run_in_threadpool(_join_check, cid, _side(side), payload or {}))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 def _suggest(cid: str, only_a: list[str] | None, only_b: list[str] | None) -> list[dict[str, Any]]:
     meta = cross_match.get(cid)
     return cross_match.suggest_mapping(cross_match.dataset(cid, meta, "a"), cross_match.dataset(cid, meta, "b"),
@@ -282,6 +306,75 @@ async def start_run(cid: str) -> JSONResponse:
     _set_job(job, state="running", cid=cid)
     threading.Thread(target=_match_job, args=(job, cid), name=f"match-{job}", daemon=True).start()
     return _ok({"job": job})
+
+
+# ── Run checks on the records of the match (by default the new ones), as Run checks in Data profiling ──────────
+def _checks_job(job: str, cid: str, options: dict[str, Any]) -> None:
+    try:
+        with progress.track(job):
+            out = match_checks.run_checks(cid, **options)
+    except ValueError as exc:
+        _set_job(job, state="failed", error=str(exc))
+        return
+    except Exception as exc:
+        logger.exception("Checks of match %s failed", cid)
+        _set_job(job, state="failed", error=f"Checks failed: {exc}")
+        return
+    _set_job(job, state="done", checks=out)
+
+
+@router.post("/{cid}/checks")
+async def start_checks(cid: str, payload: dict | None = Body(None)) -> JSONResponse:
+    """{"material": true, "sap_rules": true, "domain": "", "rule_status": "active|inactive|all",
+    "rule_sheets": [...] or null for all, "outcomes": ["new", ...], "project_id": ""} — runs as a server job."""
+    _meta(cid)
+    p = payload or {}
+    sheets = p.get("rule_sheets")
+    if sheets is not None and not (isinstance(sheets, list) and all(isinstance(s, str) for s in sheets)):
+        raise HTTPException(400, "rule_sheets must be a list of sheet names.")
+    options = {"material": bool(p.get("material", True)), "sap_rules": bool(p.get("sap_rules", True)),
+               "domain": str(p.get("domain") or ""), "rule_status": str(p.get("rule_status") or "active"),
+               "rule_sheets": sheets, "outcomes": [str(o) for o in p.get("outcomes") or match_checks.DEFAULT_OUTCOMES],
+               "project_id": str(p.get("project_id") or "")}
+    if not options["material"] and not options["sap_rules"]:
+        raise HTTPException(400, "Select material pre-checks, SAP rules or both.")
+    with _jobs_lock:
+        running = next((k for k, v in _jobs.items() if v.get("checks_cid") == cid and v["state"] == "running"), None)
+    if running:
+        return _ok({"job": running})
+    job = uuid.uuid4().hex[:16]
+    _set_job(job, state="running", checks_cid=cid)
+    threading.Thread(target=_checks_job, args=(job, cid, options), name=f"match-checks-{job}", daemon=True).start()
+    return _ok({"job": job})
+
+
+@router.get("/{cid}/checks")
+async def get_checks(cid: str) -> JSONResponse:
+    """The last checks run of the comparison (null when none), marked stale when the match ran again since."""
+    _meta(cid)
+    return _ok(await run_in_threadpool(match_checks.last, cid))
+
+
+@router.get("/{cid}/checks/records")
+async def check_records(cid: str, check: str, bucket: str = "", offset: int = Query(0, ge=0),
+                        limit: int = Query(50, ge=1, le=500)) -> JSONResponse:
+    _meta(cid)
+    try:
+        return _ok(await run_in_threadpool(match_checks.records_page, cid, check, bucket, offset, limit))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.get("/{cid}/checks/download")
+async def download_checks(cid: str) -> Response:
+    meta = _meta(cid)
+    try:
+        content = await run_in_threadpool(match_checks_excel.build, cid)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in meta["name"])[:60] or "match"
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}_checks.xlsx"'})
 
 
 @router.get("/jobs/{job}")
