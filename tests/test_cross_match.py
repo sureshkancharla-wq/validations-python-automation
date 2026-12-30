@@ -349,7 +349,7 @@ class MatchTests(unittest.TestCase):
         exists = sorted(ids[r] for r in res.loc[res["final"] == "exists", "b_row"])
         with mock.patch.object(match_checks, "_rules", side_effect=pick):
             out = match_checks.run_checks(self.cid, material=True, domain="customer_master", rule_status="all",
-                                          rule_sheets=["KNA1"])
+                                          rule_sheets=["KNA1"], duplicates=False)
         self.assertEqual(asked, [("customer_master", ["KNA1"], "all")])
         self.assertEqual((out["checked"], out["options"]["outcomes"]), (len(new), ["new"]))
         self.assertEqual({o["id"]: o["count"] for o in out["outcomes"]}["new"], len(new))
@@ -375,12 +375,12 @@ class MatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             match_checks.run_checks(self.cid, outcomes=["nonsense"])
         with self.assertRaises(ValueError):
-            match_checks.run_checks(self.cid, material=False, sap_rules=False)
+            match_checks.run_checks(self.cid, material=False, sap_rules=False, duplicates=False)
         # its own Excel report; the match report has no checks
         with mock.patch.object(match_checks, "_rules", side_effect=pick):
-            match_checks.run_checks(self.cid)
+            match_checks.run_checks(self.cid, duplicates=False)
         book = openpyxl.load_workbook(io.BytesIO(match_checks_excel.build(self.cid)))
-        self.assertEqual(book.sheetnames, ["Summary", "Checks", "Failing records", "Field summary"])
+        self.assertEqual(book.sheetnames, ["Summary", "Checks", "Failing records", "Duplicate groups", "Field summary"])
         ws = book["Checks"]
         self.assertEqual([c.value for c in ws[5]][:6], ["Failed", "C1", "SAP rule", "Customer", "KNA1", "STCEG"])
         self.assertEqual(ws.cell(5, 11).hyperlink.location, "'Failing records'!A5")
@@ -407,7 +407,7 @@ class MatchTests(unittest.TestCase):
         rows = c.get(f"/match/{self.cid}/checks/records", params={"check": "rule:c1"}).json()["data"]
         self.assertEqual(rows["total"], len(new))
         self.assertEqual(c.get(f"/match/{self.cid}/checks/download").status_code, 200)
-        self.assertEqual(c.post(f"/match/{self.cid}/checks", json={"material": False, "sap_rules": False}).status_code, 400)
+        self.assertEqual(c.post(f"/match/{self.cid}/checks", json={"material": False, "sap_rules": False, "duplicates": False}).status_code, 400)
 
     def test_default_combinations(self):
         rules = cm.rules_of(cm.get(self.cid))                            # strongest first; the country is a condition
@@ -417,6 +417,48 @@ class MatchTests(unittest.TestCase):
         meta = cm.get(self.cid)                                          # a level never spans two groups
         meta["rules"] = [{"fields": ["ADDRESS1", "CUSTOMER_NAME", "CITY"], "decides": True}]
         self.assertEqual(cm.rules_of(meta), [{"group": "Address", "fields": ["ADDRESS1", "CITY"], "effect": "same", "decides": True}])
+
+    def test_run_checks_finds_duplicates(self):
+        import openpyxl
+        from app.services import match_checks_excel
+        meta = cm.get(self.cid)
+        cm.remove_file(self.cid, "b", meta["sides"]["b"]["files"][0]["id"])
+        extra = ("C7;GREEN FIELD FARMS LTD;Farm-Lane 1;10001;new york;US;\n"      # C5 again, written otherwise
+                 "C5;Red Hill Mills;Hill Road 2;99999;Boston;US;\n"              # C5's id on another record
+                 "C8;Green Field Farms;Farm Lane 1;10001;New York;CA;\n")        # same name and street, other country
+        cm.add_files(self.cid, "b", [("IFS_customers.csv", (IFS + extra).encode())])
+        meta = cm.get(self.cid)
+        meta["sides"]["b"]["id_cols"] = ["CUSTOMER_ID"]
+        cm.save_meta(meta)
+        cm.run(self.cid, lambda done, message: None)
+        res = cm.result(self.cid)
+        self.assertTrue((res.set_index("b_row").loc[[4, 6, 7, 8], "final"] == "new").all())
+        out = match_checks.run_checks(self.cid, material=False, sap_rules=False)
+        dups = {r["name"]: r for r in out["results"] if r["source"] == "duplicate"}
+        self.assertEqual(dups["Duplicate IFS record id among the checked records"]["error_count"], 2)
+        self.assertEqual(dups["Duplicate Name among the checked records"]["error_count"], 3)       # LTD left out of names
+        self.assertEqual(dups["Duplicate Address among the checked records"]["error_count"], 2)    # not the one in Canada
+        self.assertEqual(dups["Duplicate Name + Address among the checked records"]["error_count"], 2)
+        self.assertEqual(dups["Duplicate Name + Address among the checked records"]["field"].split(" + ")[0], "NAME1")
+        self.assertEqual(out["results"][0]["status"], "failed")
+        groups = {g["check"]: g for g in out["dup_groups"]}
+        self.assertEqual(sorted(groups["Name + Address"]["records"]), ["C5", "C7"])
+        self.assertEqual(groups["Name"]["count"], 3)
+        rows = match_checks.records_page(self.cid, dups["Duplicate Name + Address among the checked records"]["key"])["rows"]
+        self.assertEqual(sorted(r["record"] for r in rows), ["C5", "C7"])
+        self.assertIn("same Name + Address as C7", next(r["detail"] for r in rows if r["record"] == "C5"))
+        book = openpyxl.load_workbook(io.BytesIO(match_checks_excel.build(self.cid)))
+        ws = book["Duplicate groups"]
+        found = {(ws.cell(r, 2).value, ws.cell(r, 4).value) for r in range(5, ws.max_row + 1)}
+        self.assertIn(("Name + Address", 2), found)
+        self.assertIn(("Name", 3), found)
+        self.assertEqual(book["Checks"].cell(5, 3).value, "Duplicate")
+        # nothing failed: the sheet says so
+        out = match_checks.run_checks(self.cid, material=False, sap_rules=False, outcomes=["exists"])
+        book = openpyxl.load_workbook(io.BytesIO(match_checks_excel.build(self.cid)))
+        self.assertEqual(out["summary"]["failed"], 0)
+        self.assertEqual(book["Failing records"].cell(5, 1).value, "No check failed: no record to correct.")
+        self.assertEqual(book["Duplicate groups"].cell(5, 1).value, "No duplicates among the checked records.")
 
     def _with_nameless_row(self):
         meta = cm.get(self.cid)

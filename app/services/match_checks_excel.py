@@ -4,6 +4,7 @@
                      rules did not run (a field not mapped, a table the records do not fill)
     Checks           one row per check, failed first; an error count opens its first failing row
     Failing records  every failing value with the record it belongs to (file and line), at most 5,000 per check
+    Duplicate groups records that share their id, a group's values (Name, Address ...) or a step's (Name + Address)
     Field summary    every field checked: filled, blank, only zeros, distinct values, and the checks on it
 """
 
@@ -39,6 +40,8 @@ def what_was_checked(out: dict[str, Any], la: str, lb: str) -> str:
                     f"{', ' + str(len(opts['rule_sheets'])) + ' rule sheets' if opts.get('rule_sheets') is not None else ''})")
     if opts["material"]:
         what.append("material pre-checks")
+    if opts.get("duplicates"):
+        what.append("duplicate checks")
     tables = "; ".join(f"{t}: {', '.join(cols)}" for t, cols in out["tables"].items())
     n = out.get("own") or 0
     own = f"; {n:,} other {lb} column{'s' if n != 1 else ''} under {'their' if n != 1 else 'its'} own name{'s' if n != 1 else ''}" if n else ""
@@ -146,7 +149,7 @@ def build(cid: str) -> bytes:
         ran = x["status"] != "not_run"
         ws.write(r, 0, _STATUS.get(x["status"], (x["status"],))[0], status.get(x["status"]))
         ws.write_string(r, 1, _t(x["id"]))
-        ws.write(r, 2, "SAP rule" if x["source"] == "rule" else "Pre-check")
+        ws.write(r, 2, {"rule": "SAP rule", "duplicate": "Duplicate"}.get(x["source"], "Pre-check"))
         ws.write_string(r, 3, _t(x["group"]))
         ws.write_string(r, 4, _t(x["sheet"]))
         ws.write_string(r, 5, _t(x["field"]))
@@ -195,6 +198,35 @@ def build(cid: str) -> bytes:
         ws.write_string(r, 8, _t(rec.detail or x.get("detail")))
     if n:
         ws.autofilter(3, 0, 3 + n, len(heads) - 1)
+    else:
+        ws.write(4, 0, "No check failed: no record to correct." if results else "No check was run.", muted)
+
+    # ── Duplicate groups ──
+    ws = book.add_worksheet("Duplicate groups")
+    heads = [("Check ID", 10), ("Duplicate", 22), ("Shared value", 50), ("Records", 9), (f"{lb} records", 50),
+             ("File · line", 60)]
+    ws.write(0, 0, f"{lb} records that are duplicates of each other", h2)
+    ws.write(1, 0, "Compared as in the match: case, punctuation and accents do not matter, LIMITED = LTD. Largest groups "
+                   f"first; at most {match_checks.MAX_DUP_GROUPS:,} groups per check.", muted)
+    for c, (h, w) in enumerate(heads):
+        ws.write(3, c, h, head)
+        ws.set_column(c, c, w)
+    ws.freeze_panes(4, 0)
+    groups = out.get("dup_groups") or []
+    for r, g in enumerate(groups, start=4):
+        ws.write_string(r, 0, _t(by_key.get(g["check_key"], {}).get("id")))
+        ws.write_string(r, 1, _t(g["check"]))
+        ws.write_string(r, 2, _t(g["value"]))
+        ws.write_number(r, 3, g["count"], num)
+        more = f" … (+{g['count'] - len(g['records'])})" if g["count"] > len(g["records"]) else ""
+        ws.write_string(r, 4, _t(", ".join(g["records"]) + more))
+        ws.write_string(r, 5, _t("; ".join(g["where"]) + more))
+    if groups:
+        ws.autofilter(3, 0, 3 + len(groups), len(heads) - 1)
+    elif out["options"].get("duplicates"):
+        ws.write(4, 0, "No duplicates among the checked records.", muted)
+    else:
+        ws.write(4, 0, "Duplicates were not part of this run.", muted)
 
     # ── Field summary ──
     ws = book.add_worksheet("Field summary")
