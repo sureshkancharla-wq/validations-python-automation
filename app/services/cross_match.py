@@ -418,6 +418,9 @@ def _forget(cid: str) -> None:
     with _datasets_lock:
         for key in [k for k in _datasets if k[0] == cid]:
             del _datasets[key]
+    with _join_lock:
+        for key in [k for k in _join_cache if k[0] == cid]:
+            del _join_cache[key]
 
 
 def dataset(cid: str, meta: dict[str, Any], side: str) -> pd.DataFrame:
@@ -428,6 +431,15 @@ def dataset(cid: str, meta: dict[str, Any], side: str) -> pd.DataFrame:
         if key in _datasets:
             _datasets.move_to_end(key)
             return _datasets[key]
+    data = _build(cid, s)
+    with _datasets_lock:
+        _datasets[key] = data
+        while len(_datasets) > 4:
+            _datasets.popitem(last=False)
+    return data
+
+
+def _build(cid: str, s: dict[str, Any]) -> pd.DataFrame:
     tables = _tables(s)
     main = [t for t in s["main"] if t in tables] or list(tables)[:1]
     if not main:
@@ -452,12 +464,171 @@ def dataset(cid: str, meta: dict[str, Any], side: str) -> pd.DataFrame:
         right = right.assign(_jr=normalize(right[rkey], "code").to_numpy())
         right = right[right["_jr"] != ""]
         data = data.merge(right, how="left", left_on="_jl", right_on="_jr").drop(columns=["_jl", "_jr"])
-    data = data.reset_index(drop=True)
-    with _datasets_lock:
-        _datasets[key] = data
-        while len(_datasets) > 4:
-            _datasets.popitem(last=False)
-    return data
+    return data.reset_index(drop=True)
+
+
+# ── Is a join right? How the rows of the main table find rows of the joined table ─────────────────────────
+
+JOIN_SHOWS = ("all", "found", "several", "not_found", "no_key")
+_JOIN_ROWS_EACH = 20                     # joined rows shown for one main row at most
+_join_cache: "OrderedDict[tuple, dict[str, Any]]" = OrderedDict()
+_join_lock = threading.Lock()
+
+
+def _join_keys(cid: str, s: dict[str, Any], j: dict[str, Any]) -> dict[str, Any]:
+    tables = _tables(s)
+    t = tables[j["table"]]
+    key = (cid, json.dumps([s["main"], [f["id"] for f in s["files"]]], sort_keys=True), j["table"], j["left"], j["right"])
+    with _join_lock:
+        if key in _join_cache:
+            _join_cache.move_to_end(key)
+            return _join_cache[key]
+    base = _build(cid, {**s, "joins": []})          # join keys are columns of the main table(s)
+    right = _table_frame(cid, t)
+    if j["left"] not in base.columns:
+        raise ValueError(f"{j['left']} is not a column of the main table")
+    if j["right"] not in right.columns:
+        raise ValueError(f"{j['right']} is not a column of {t['label']}")
+    lkey = normalize(base[j["left"]], "code")
+    rkey = normalize(right[j["right"]], "code")
+    counts = rkey[rkey != ""].value_counts()
+    has = (lkey != "").to_numpy()
+    n = lkey.map(counts).fillna(0).astype(int).to_numpy().copy()
+    n[~has] = 0
+    out = {"table": t, "base": base, "right": right, "lkey": lkey, "rkey": rkey, "counts": counts, "has": has, "n": n}
+    with _join_lock:
+        _join_cache[key] = out
+        while len(_join_cache) > 4:
+            _join_cache.popitem(last=False)
+    return out
+
+
+def _examples(values: pd.Series, k: int = 4) -> list[str]:
+    return [v for v in dict.fromkeys(_as_text(values.head(5000))) if v.strip()][:k]
+
+
+def _better_column(lkey: pd.Series, base: pd.DataFrame, rkey: pd.Series, right: pd.DataFrame,
+                   j: dict[str, Any], found: int) -> dict[str, Any] | None:
+    """Another column pair that links more rows, looked for in a sample of both tables."""
+    lset, rset = set(lkey[lkey != ""].unique()), set(rkey[rkey != ""].unique())
+    tries = []
+    rs = right.head(5000)
+    for c in rs.columns:
+        if c != j["right"]:
+            v = normalize(rs[c], "code")
+            v = v[v != ""]
+            if len(v):
+                tries.append((float(v.isin(lset).mean()), "right", c))
+    bs = base.drop(columns=["_source", "_line"], errors="ignore").head(5000)
+    for c in bs.columns:
+        if c != j["left"]:
+            v = normalize(bs[c], "code")
+            v = v[v != ""]
+            if len(v):
+                tries.append((float(v.isin(rset).mean()), "left", c))
+    best = None
+    for share, which, c in sorted(tries, reverse=True)[:3]:
+        if share < 0.3:
+            break
+        if which == "right":
+            hit = int(lkey.isin(set(normalize(right[c], "code")) - {""}).sum())
+            pair = {"left": j["left"], "right": c}
+        else:
+            hit = int(normalize(base[c], "code").isin(rset).sum())
+            pair = {"left": c, "right": j["right"]}
+        if hit > found and (best is None or hit > best["found"]):
+            best = {**pair, "found": hit}
+    return best
+
+
+def join_check(cid: str, meta: dict[str, Any], side: str, k: int, fields: list[str] | None = None,
+               show: str = "all", offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    """Join k of a side checked: main rows that find one row, several rows or none in the joined table, rows of
+    the joined table no main row uses, a verdict, and the joined rows with the chosen fields."""
+    s = meta["sides"][side]
+    if not 0 <= k < len(s["joins"]):
+        raise ValueError("That join is not there any more")
+    j = s["joins"][k]
+    if j.get("table") not in _tables(s) or not j.get("left") or not j.get("right"):
+        raise ValueError("Pick the table and both columns of the join first")
+    d = _join_keys(cid, s, j)
+    t, base, right, lkey, rkey, counts, has, n = (d[x] for x in ("table", "base", "right", "lkey", "rkey", "counts", "has", "n"))
+    prefix = f"{t['prefix']}."
+    used = (rkey != "") & rkey.isin(set(lkey[has].unique()))
+    keyed = int(has.sum())
+    st = {
+        "main_rows": len(base), "keyed": keyed, "no_key": len(base) - keyed,
+        "found": int((n == 1).sum()), "several": int((n > 1).sum()), "not_found": int((has & (n == 0)).sum()),
+        "rows_after": int(np.maximum(n, 1).sum()), "max_each": int(n.max()) if len(n) else 0,
+        "table_rows": len(right), "table_no_key": int((rkey == "").sum()),
+        "table_used": int(used.sum()), "table_unused": int(((rkey != "") & ~used).sum()),
+        "table_keys_repeated": int((counts > 1).sum()),
+    }
+    linked = st["found"] + st["several"]
+    share = linked / keyed if keyed else 0.0
+    st["linked_pct"] = round(100 * share, 1)
+    L, R, T = j["left"], j["right"], t["label"]
+    notes: list[str] = []
+    level = "ok"
+    if not keyed:
+        level = "bad"
+        notes.append(f"{L} is empty in every row of the main table: nothing can be joined.")
+    elif not linked:
+        level = "bad"
+        notes.append(f"No row links: no {L} value of the main table is in {R} of {T}. "
+                     f"{L} looks like {', '.join(_examples(base[L])) or '–'}; {R} looks like {', '.join(_examples(right[R])) or '–'}.")
+    elif share < 0.5:
+        level = "bad"
+        notes.append(f"Only {st['linked_pct']:g}% of the rows with a value in {L} find a row of {T}: probably not the columns that link the two.")
+    elif share < 0.9:
+        level = "warn"
+        notes.append(f"{st['linked_pct']:g}% of the rows with a value in {L} find a row of {T}; {st['not_found']:,} do not.")
+    else:
+        notes.append(f"{st['linked_pct']:g}% of the rows with a value in {L} find a row of {T}.")
+    if st["several"]:
+        grow = st["rows_after"] / max(1, len(base))
+        if st["max_each"] > 50 or grow > 3:
+            level = "bad"
+            notes.append(f"{st['several']:,} rows find several rows (up to {st['max_each']:,}): {len(base):,} rows become "
+                         f"{st['rows_after']:,}. {R} repeats a lot in {T}, so it is probably not a key.")
+        else:
+            level = "warn" if level == "ok" and grow > 1.5 else level
+            notes.append(f"{st['several']:,} rows find more than one row of {T} (up to {st['max_each']:,}): each becomes one row per "
+                         f"{T} row, {len(base):,} rows become {st['rows_after']:,}. Right for addresses (one row per address), "
+                         f"wrong if {T} should have one row per record.")
+    if st["no_key"]:
+        notes.append(f"{st['no_key']:,} rows have no value in {L}: they get no {T} fields.")
+    if st["table_unused"]:
+        notes.append(f"{st['table_unused']:,} of {st['table_rows']:,} {T} rows link to no main row: they are left out.")
+    better = _better_column(lkey, base, rkey, right, j, linked) if level == "bad" and keyed else None
+
+    # the joined rows, page by page (pages count main rows)
+    masks = {"all": np.ones(len(base), bool), "found": n == 1, "several": n > 1,
+             "not_found": has & (n == 0), "no_key": ~has}
+    idx = np.flatnonzero(masks.get(show, masks["all"]))
+    page = idx[offset:offset + limit]
+    main_cols = [c for c in base.columns if c not in ("_source", "_line")]
+    table_cols = [prefix + c for c in right.columns]
+    if not fields:                       # record id, the two keys, then the compared fields of the joined table
+        mine = list(dict.fromkeys(m[side] for m in meta.get("mapping") or [] if (m.get(side) or "").startswith(prefix)))
+        filled = [prefix + c for c in right.columns if c != R and right[c].notna().head(2000).any()]
+        fields = [c for c in s.get("id_cols") or [] if c in main_cols] + [L, prefix + R] + (mine[:5] or filled[:4])
+    fields = [f for f in dict.fromkeys(fields) if f in main_cols or f in table_cols]
+    part = base.iloc[page].assign(_jl=lkey.iloc[page].to_numpy(), _row=page)
+    want = set(part["_jl"]) - {""}
+    rp = right[rkey.isin(want).to_numpy()].add_prefix(prefix)
+    rp = rp.assign(_jr=rkey[rkey.isin(want)].to_numpy())
+    rp = rp.groupby("_jr", sort=False).head(_JOIN_ROWS_EACH)
+    merged = part.merge(rp, how="left", left_on="_jl", right_on="_jr", sort=False)
+    texts = {f: _as_text(merged[f]) for f in fields}
+    rows = []
+    for i, (r, src, line) in enumerate(zip(merged["_row"].tolist(), merged["_source"].tolist(), merged["_line"].tolist())):
+        rows.append({"row": int(r), "source": src, "line": int(line), "links": int(n[r]), "no_key": not bool(has[r]),
+                     "values": [texts[f][i] for f in fields]})
+    return {"join": {**j, "table_label": T, "prefix": prefix}, "stats": st, "level": level, "notes": notes,
+            "better": better, "fields": fields, "main_cols": main_cols, "table_cols": table_cols,
+            "show": show if show in masks else "all", "total": len(idx), "offset": offset, "limit": limit,
+            "rows": rows, "each_max": _JOIN_ROWS_EACH}
 
 
 def data_columns(df: pd.DataFrame) -> list[str]:

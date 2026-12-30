@@ -116,6 +116,17 @@
     .x:hover { color: var(--danger); }
     .sub { font-size: .76rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
     .join { display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; font-size: .8rem; }
+    .jc { margin-top: 1rem; border: 1px solid var(--border); border-radius: var(--radius); padding: .8rem; display: flex; flex-direction: column; gap: .7rem; }
+    .jc-head { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; font-size: .85rem; }
+    .jc-verdict { padding: .55rem .75rem; border-radius: var(--radius); font-size: .8rem; display: flex; flex-direction: column; gap: .25rem; }
+    .jc-verdict.ok { background: var(--success-pale); border: 1px solid #b7dfc6; }
+    .jc-verdict.warn { background: var(--warning-pale); border: 1px solid #f3c99b; }
+    .jc-verdict.bad { background: var(--danger-pale); border: 1px solid #efb4b4; }
+    .jc .stats { margin-bottom: 0; }
+    .jc thead th.t { background: #2f6f4f; }
+    .jc td.key { font-weight: 700; }
+    .jc tr.more td { border-top: none; }
+    .jc tr.first td { border-top: 2px solid var(--border); }
     select, input[type=text], input[type=number], input[type=search], input:not([type]) { padding: .35rem .5rem; border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: .8rem; background: #fff; }
     .chips { display: flex; gap: .3rem; flex-wrap: wrap; align-items: center; }
     .chip { display: inline-flex; gap: .25rem; align-items: center; font-size: .74rem; background: #eef2f6; border-radius: 12px; padding: .1rem .5rem; }
@@ -263,6 +274,7 @@
         <button class="btn btn-ghost btn-sm" onclick="showNew(false)">Cancel</button>
       </div>
       <div id="sides" class="sides hide"></div>
+      <div id="join-check" class="jc hide" aria-live="polite"></div>
       <p class="muted" id="no-cmp">Create a comparison to start. A is the system the data is already in (e.g. ECC); B is the system whose records you may load (e.g. IFS).</p>
     </div>
   </section>
@@ -456,7 +468,7 @@
 
 <script>
 let PROJECT_ID = localStorage.getItem('sapActiveProject') || '';
-const M = { up: {}, flow: [], flowDirty: false, flowDraft: [], f: { step: -1, status: '', offset: 0, rows: [], total: 0 }, list: [], meta: null, summary: null, cols: null, status: '', pattern: '', rule: -1, rules: [], rulesDirty: false, ruleDraft: {}, view: 0, g: { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }, offset: 0, limit: 50, open: new Set(), server: null, sel: new Set() };
+const M = { up: {}, jc: null, flow: [], flowDirty: false, flowDraft: [], f: { step: -1, status: '', offset: 0, rows: [], total: 0 }, list: [], meta: null, summary: null, cols: null, status: '', pattern: '', rule: -1, rules: [], rulesDirty: false, ruleDraft: {}, view: 0, g: { status: '', level: -1, repeated: false, offset: 0, rows: [], total: 0 }, offset: 0, limit: 50, open: new Set(), server: null, sel: new Set() };
 const METHODS = ['name', 'address', 'text', 'exact', 'code', 'postcode', 'number'];
 const ORDER = ['exists', 'new_detail', 'other_record', 'review', 'new'];
 const labelOf = st => M.summary?.labels?.[st]?.label || st;
@@ -583,7 +595,8 @@ function renderSide(side) {
         <select onchange="setJoin('${side}',${k},'table',this.value)">${others.map(o => `<option value="${esc(o.id)}" ${o.id === j.table ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
         on ${pickBox(j.left, 'main column…', `pickJoin(this,'${side}',${k},'left')`)}
         = ${pickBox(j.right, 'its column…', `pickJoin(this,'${side}',${k},'right')`)}
-        <button class="x" onclick="removeJoin('${side}',${k})">×</button></div>`; }).join('')}
+        ${j.table && j.left && j.right ? `<button class="btn btn-secondary btn-sm" title="Is the join right? Rows found once, several times or not at all, and the joined rows with the fields you pick" onclick="openJoinCheck('${side}',${k})">Check join</button>` : ''}
+        <button class="x" title="Remove join" onclick="removeJoin('${side}',${k})">×</button></div>`; }).join('')}
       <div><button class="btn btn-ghost btn-sm" onclick="addJoin('${side}')">+ Join a table</button></div>` : ''}
     ${mcols.length ? `<div class="sub">Fields to compare <span style="text-transform:none;font-weight:400">— they go into the field map below, paired with the other system's fields</span></div>
       <div class="chips">${compareFields(side).map(c => `<span class="chip">${esc(c)}<button class="x" title="Stop comparing this field" onclick="dropCompare('${side}', ${jsq(c)})">×</button></span>`).join('')}
@@ -676,8 +689,11 @@ function addJoin(side) {
   if (!other) return;
   s.joins.push({ table: other.id, left: '', right: '' }); render();
 }
-function setJoin(side, k, key, v) { M.meta.sides[side].joins[k][key] = v; const j = M.meta.sides[side].joins[k]; if (key === 'table') j.right = ''; render(); if (j.table && j.left && j.right) saveSetup(true); }
-function removeJoin(side, k) { M.meta.sides[side].joins.splice(k, 1); saveSetup(true); }
+function setJoin(side, k, key, v) { if (key === 'table' && M.jc?.side === side && M.jc.k === k) closeJoinCheck(); M.meta.sides[side].joins[k][key] = v; const j = M.meta.sides[side].joins[k]; if (key === 'table') j.right = ''; render(); if (j.table && j.left && j.right) saveSetup(true); }
+function removeJoin(side, k) {
+  if (M.jc?.side === side) { if (M.jc.k === k) closeJoinCheck(); else if (M.jc.k > k) M.jc.k--; }
+  M.meta.sides[side].joins.splice(k, 1); saveSetup(true);
+}
 function addId(side, v) { if (!v) return; const s = M.meta.sides[side]; if (!s.id_cols.includes(v)) s.id_cols.push(v); saveSetup(); render(); }
 function removeId(side, k) { M.meta.sides[side].id_cols.splice(k, 1); saveSetup(); render(); }
 
@@ -699,7 +715,7 @@ async function saveSetup(columnsChanged = false) {
     if (body.flow) { M.flow = body.flow; M.flowDirty = false; renderFlowEditor(); }
     $('map-saved').textContent = 'Saved ✓';
     setTimeout(() => $('map-saved').textContent = '', 1500);
-    if (columnsChanged) { render(); loadColumns(); } else renderRunState();
+    if (columnsChanged) { render(); loadColumns(); joinChanged(); } else renderRunState();
   } catch (e) { toast(e.message, 'error'); }
 }
 const saveSoon = debounce(saveSetup, 500);
@@ -1028,6 +1044,101 @@ function pickJoin(el, side, k, key) {
   const names = key === 'left' ? mainColumns(side) : (table ? table.columns : []);
   const info = key === 'left' ? Object.fromEntries(sideItems(side).map(c => [c.name, c])) : {};
   openPicker(el, names.map(n => info[n] || { name: n, sample: [] }), j[key], v => setJoin(side, k, key, v));
+}
+
+// ── Checking a join: does every row of the main table find its row in the joined table? ──
+const JC_SHOW = {
+  all: ['All rows', 'of the main table'], found: ['Found once', 'one row of the joined table'],
+  several: ['Found several times', 'one row each'], not_found: ['Not found', 'key not in the joined table'],
+  no_key: ['No key', 'the join column is empty'],
+};
+async function openJoinCheck(side, k) {
+  M.jc = { side, k, cid: cid(), show: 'all', fields: null, offset: 0, data: null, loading: true, error: '' };
+  renderJoinCheck();
+  $('join-check').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  await loadJoinCheck();
+}
+function closeJoinCheck() { M.jc = null; renderJoinCheck(); }
+async function loadJoinCheck() {
+  const jc = M.jc; if (!jc) return;
+  jc.loading = true; renderJoinCheck();
+  try {
+    const body = await api(`/match/${jc.cid}/join-check/${jc.side}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ k: jc.k, fields: jc.fields, show: jc.show, offset: jc.offset, limit: 50 }) });
+    if (M.jc !== jc) return;
+    jc.data = body.data; jc.fields = body.data.fields; jc.error = '';
+  } catch (e) { if (M.jc === jc) { jc.data = null; jc.error = e.message; } }
+  finally { if (M.jc === jc) { jc.loading = false; renderJoinCheck(); } }
+}
+// the joins were saved: check the join again, with its own default fields if it now links other columns
+function joinChanged() {
+  const jc = M.jc; if (!jc || jc.cid !== cid()) return;
+  const j = M.meta.sides[jc.side].joins[jc.k];
+  if (!j || !j.table || !j.left || !j.right) { closeJoinCheck(); return; }
+  const was = jc.data?.join;
+  if (!was || was.table !== j.table || was.left !== j.left || was.right !== j.right) { jc.fields = null; jc.show = 'all'; }
+  jc.offset = 0; loadJoinCheck();
+}
+function jcShow(v) { if (!M.jc) return; M.jc.show = v; M.jc.offset = 0; loadJoinCheck(); }
+function jcPage(d) { if (!M.jc?.data) return; M.jc.offset = Math.max(0, M.jc.offset + d * M.jc.data.limit); loadJoinCheck(); }
+function jcDropField(i) { if (!M.jc) return; M.jc.fields = M.jc.fields.filter((_, k) => k !== i); if (!M.jc.fields.length) M.jc.fields = null; loadJoinCheck(); }
+function jcAddField(v) { if (!M.jc || !v) return; M.jc.fields = [...(M.jc.fields || []), v]; loadJoinCheck(); }
+function jcResetFields() { if (!M.jc) return; M.jc.fields = null; loadJoinCheck(); }
+function pickJcField(el) {
+  const d = M.jc?.data; if (!d) return;
+  const info = Object.fromEntries(sideItems(M.jc.side).map(c => [c.name, c]));
+  const have = new Set(M.jc.fields || []);
+  const items = [...d.main_cols, ...d.table_cols].filter(n => !have.has(n)).map(n => info[n] || { name: n, sample: [] });
+  openPicker(el, items, '', jcAddField);
+}
+function useBetterJoin() {
+  const jc = M.jc, b = jc?.data?.better; if (!b) return;
+  const j = M.meta.sides[jc.side].joins[jc.k]; if (!j) return;
+  j.left = b.left; j.right = b.right;
+  toast(`Join now on ${b.left} = ${b.right}. Check the field map, then run again.`, 'success');
+  render(); saveSetup(true);
+}
+function renderJoinCheck() {
+  const el = $('join-check'), jc = M.jc;
+  if (!el) return;
+  if (!jc || !M.meta || jc.cid !== cid()) { el.classList.add('hide'); el.innerHTML = ''; return; }
+  el.classList.remove('hide');
+  const s = M.meta.sides[jc.side], d = jc.data, j = d?.join || s.joins[jc.k] || {};
+  const tableLabel = d?.join.table_label || tablesOf(jc.side).find(t => t.id === j.table)?.label || '';
+  let html = `<div class="jc-head"><b>Join check</b> <span class="tag ${jc.side}">${esc(s.label)}</span>
+    <span>main table ⟷ <b>${esc(tableLabel)}</b> on <b>${esc(j.left)}</b> = <b>${esc(j.right)}</b></span>
+    ${jc.loading ? '<span class="muted">checking…</span>' : ''}
+    <button class="x" style="margin-left:auto" title="Close the join check" onclick="closeJoinCheck()">×</button></div>`;
+  if (!d) { el.innerHTML = html + (jc.error ? `<div class="jc-verdict bad">${esc(jc.error)}</div>` : ''); return; }
+  const st = d.stats, pct = n => st.main_rows ? `${Math.round(1000 * n / st.main_rows) / 10}%` : '0%';
+  const verdict = { ok: 'Valid join', warn: 'Check this join', bad: 'This join looks wrong' }[d.level];
+  html += `<div class="jc-verdict ${d.level}"><b>${verdict}</b>${d.notes.map(n => `<span>${esc(n)}</span>`).join('')}
+    ${d.better ? `<span><button class="btn btn-primary btn-sm" onclick="useBetterJoin()">Join on ${esc(d.better.left)} = ${esc(d.better.right)} instead</button>
+      <span class="muted">— ${fmt(d.better.found)} of ${fmt(st.keyed)} rows would find a row</span></span>` : ''}</div>`;
+  html += `<div class="stats">${Object.entries(JC_SHOW).map(([k, [label, hint]]) => {
+    const n = k === 'all' ? st.main_rows : st[k];
+    return `<div class="stat ${jc.show === k ? 'on' : ''}" role="button" tabindex="0" onclick="jcShow('${k}')" onkeydown="if(event.key==='Enter')jcShow('${k}')"><b>${fmt(n)}</b><span>${esc(label)}${k === 'all' ? '' : ' · ' + pct(n)}</span><span style="display:block;font-size:.7rem">${esc(hint)}</span></div>`;
+  }).join('')}</div>`;
+  html += `<div class="muted" style="font-size:.78rem">${fmt(st.main_rows)} main rows become <b>${fmt(st.rows_after)}</b> with this join${d.all_rows != null && d.all_rows !== st.rows_after ? ` (${fmt(d.all_rows)} with all the joins of ${esc(s.label)})` : ''}
+    · ${esc(tableLabel)}: ${fmt(st.table_rows)} rows, ${fmt(st.table_used)} used, ${fmt(st.table_unused)} not used${st.table_no_key ? `, ${fmt(st.table_no_key)} without ${esc(j.right)}` : ''}${st.table_keys_repeated ? ` · ${fmt(st.table_keys_repeated)} ${esc(j.right)} values repeat` : ''}</div>`;
+  const tset = new Set(d.table_cols), keys = new Set([j.left, d.join.prefix + j.right]);
+  html += `<div class="chips"><span class="muted" style="font-size:.76rem">Fields shown:</span>${d.fields.map((f, i) => `<span class="chip" ${tset.has(f) ? 'style="background:#e3f1e9"' : ''}>${esc(f)}<button class="x" title="Hide this field" onclick="jcDropField(${i})">×</button></span>`).join('')}
+    <span class="pick add" tabindex="0" onclick="pickJcField(this)" onkeydown="pickKey(event,this)"><span class="ph">+ add field…</span></span>
+    <button class="btn btn-ghost btn-sm" onclick="jcResetFields()">Default fields</button></div>`;
+  let prev = -1;
+  const body = d.rows.map(r => {
+    const first = r.row !== prev; prev = r.row;
+    const badge = r.links === 0 ? `<span class="gchip lo">${r.no_key ? 'no key' : 'not found'}</span>`
+      : r.links === 1 ? '<span class="gchip hi">1</span>' : `<span class="gchip mid">${fmt(r.links)} rows</span>`;
+    return `<tr class="${first ? 'first' : 'more'}"><td class="muted" style="white-space:nowrap">${first ? `${esc(r.source)} · line ${r.line}` : ''}</td><td>${first ? badge : ''}</td>
+      ${r.values.map((v, i) => `<td class="${keys.has(d.fields[i]) ? 'key' : ''}">${esc(v)}</td>`).join('')}</tr>`;
+  }).join('') || `<tr><td colspan="${d.fields.length + 2}" class="muted">No rows.</td></tr>`;
+  html += `<div class="tbl-wrap"><table><thead><tr><th>Main row</th><th>Links</th>${d.fields.map(f => `<th class="${tset.has(f) ? 't' : ''}" title="${tset.has(f) ? esc(tableLabel) : 'main table'}">${esc(f)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
+  const end = Math.min(d.total, d.offset + d.limit);
+  html += `<div class="pager"><span class="muted">${d.total ? `main rows ${fmt(d.offset + 1)}–${fmt(end)} of ${fmt(d.total)}` : ''}${st.max_each > d.each_max ? ` · at most ${d.each_max} joined rows shown for one main row` : ''}</span>
+    <button class="btn btn-secondary btn-sm" ${d.offset ? '' : 'disabled'} onclick="jcPage(-1)">‹ Prev</button>
+    <button class="btn btn-secondary btn-sm" ${end < d.total ? '' : 'disabled'} onclick="jcPage(1)">Next ›</button></div>`;
+  el.innerHTML = html;
 }
 
 // ── Running ──────────────────────────────────────────────────
@@ -1390,6 +1501,7 @@ function render() {
   const has = !!M.meta;
   $('sides').classList.toggle('hide', !has); $('no-cmp').classList.toggle('hide', has); $('cmp-delete').classList.toggle('hide', !has);
   if (has) { $('sides').innerHTML = renderSide('a') + renderSide('b'); wireDrops(); }
+  renderJoinCheck();
   renderMap(); renderRunState(); renderResults();
   if (!has) ['map-card', 'run-card', 'res-card', 'search-card'].forEach(i => $(i).classList.add('hide'));
 }

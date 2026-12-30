@@ -203,6 +203,28 @@ async def columns(cid: str) -> JSONResponse:
         raise HTTPException(400, str(exc)) from None
 
 
+def _join_check(cid: str, side: str, payload: dict[str, Any]) -> dict[str, Any]:
+    meta = cross_match.get(cid)
+    out = cross_match.join_check(
+        cid, meta, side, int(payload.get("k") or 0),
+        fields=[str(f) for f in payload.get("fields") or []][:30] or None,
+        show=str(payload.get("show") or "all"),
+        offset=max(0, int(payload.get("offset") or 0)), limit=min(200, max(1, int(payload.get("limit") or 50))))
+    out["all_rows"] = len(cross_match.dataset(cid, meta, side))       # rows of the side after all its joins
+    return out
+
+
+@router.post("/{cid}/join-check/{side}")
+async def join_check(cid: str, side: str, payload: dict | None = Body(None)) -> JSONResponse:
+    """Is join k of a side right? Main rows found once, several times or not at all, and the joined rows with the
+    chosen fields: {"k": 0, "fields": [...], "show": "all|found|several|not_found|no_key", "offset": 0, "limit": 50}."""
+    _meta(cid)
+    try:
+        return _ok(await run_in_threadpool(_join_check, cid, _side(side), payload or {}))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 def _suggest(cid: str, only_a: list[str] | None, only_b: list[str] | None) -> list[dict[str, Any]]:
     meta = cross_match.get(cid)
     return cross_match.suggest_mapping(cross_match.dataset(cid, meta, "a"), cross_match.dataset(cid, meta, "b"),

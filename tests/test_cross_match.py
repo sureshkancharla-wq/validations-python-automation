@@ -193,6 +193,43 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(len(a), 4)
         self.assertEqual(a["ADRC.STREET"].iloc[2], "Hauptstrasse 5")
 
+    def test_join_check(self):
+        meta = cm.get(self.cid)
+        out = cm.join_check(self.cid, meta, "a", 0, fields=["KUNNR", "ADRNR", "ADRC.STREET"])
+        st = out["stats"]
+        self.assertEqual((st["found"], st["several"], st["not_found"], st["no_key"]), (4, 0, 0, 0))
+        self.assertEqual((out["level"], st["linked_pct"], st["rows_after"]), ("ok", 100.0, 4))
+        self.assertEqual(out["rows"][2]["values"], ["0000000003", "0005000003", "Hauptstrasse 5"])
+        self.assertIn("ADRC.CITY1", out["table_cols"])
+        # joined on the wrong column: nothing links, and the column that does is suggested
+        meta["sides"]["a"]["joins"][0]["left"] = "KUNNR"
+        out = cm.join_check(self.cid, meta, "a", 0)
+        self.assertEqual((out["level"], out["stats"]["not_found"]), ("bad", 4))
+        self.assertIn("No row links", out["notes"][0])
+        self.assertEqual((out["better"]["left"], out["better"]["found"]), ("ADRNR", 4))
+        self.assertEqual(out["fields"][:2], ["KUNNR", "ADRC.ADDRNUMBER"])
+        # one customer with two addresses: one row becomes two
+        cm.add_files(self.cid, "a", [("ADRC2.txt", (ADRC + "0005000001\tStation Road 3\t560002\tBangalore\n"
+                                                   "0009999999\tNowhere 1\t1\tX\n").encode())])
+        meta = cm.get(self.cid)
+        adrc2 = meta["sides"]["a"]["files"][2]["tables"][0]["id"]
+        meta["sides"]["a"]["joins"] = [{"table": adrc2, "left": "ADRNR", "right": "ADDRNUMBER"}]
+        cm.save_meta(meta)
+        prefix = cm._tables(meta["sides"]["a"])[adrc2]["prefix"]
+        out = cm.join_check(self.cid, meta, "a", 0, show="several")
+        st = out["stats"]
+        self.assertEqual((st["found"], st["several"], st["rows_after"], st["table_unused"]), (3, 1, 5, 1))
+        self.assertEqual(out["level"], "ok")
+        self.assertEqual(out["total"], 1)
+        self.assertEqual([r["line"] for r in out["rows"]], [2, 2])
+        street = out["fields"].index(f"{prefix}.STREET")
+        self.assertEqual({r["values"][street] for r in out["rows"]}, {"MG Road 12", "Station Road 3"})
+        # the page asks for it through the API
+        r = TestClient(app).post(f"/match/{self.cid}/join-check/a", json={"k": 0, "show": "not_found"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.json()["data"]["total"], r.json()["data"]["all_rows"]), (0, 5))
+        self.assertEqual(TestClient(app).post(f"/match/{self.cid}/join-check/a", json={"k": 3}).status_code, 400)
+
     def test_statuses(self):
         summary = cm.run(self.cid, lambda done, message: None)
         res = cm.result(self.cid).set_index("b_row")
